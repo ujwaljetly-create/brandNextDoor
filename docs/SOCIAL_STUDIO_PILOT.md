@@ -83,6 +83,14 @@ References:
 
 ## 3. Local configuration (do not commit secrets)
 
+Use a supported Node.js 22 runtime locally and a current Firebase CLI. The
+functions package now targets Node.js 22, because Node.js 20 is decommissioned
+for new Firebase deployments. Existing deployed functions are not migrated by
+this source change; use the targeted deployment below for Social Studio and
+plan a separate tested migration for any other existing Node.js 20 functions.
+Do not force audit upgrades or broadly redeploy existing functions to fix this
+runtime error.
+
 Pull the branch and prepare the app:
 
 ```cmd
