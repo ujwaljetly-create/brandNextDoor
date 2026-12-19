@@ -26,9 +26,12 @@ exports.manageSocialDrafts = onCall(options, request => safe(() => {
   const uid = uidFor(request);
   return core.manage(getFirestore('social-studio'), uid, request.data, enabled.value() === 'true');
 }));
-exports.generateSocialCaption = onCall({ ...options, secrets: ['OPENAI_API_KEY'] }, request => safe(() => {
+// Keep the Social Studio provider credential isolated from the existing AI wallet.
+exports.generateSocialCaption = onCall({ ...options, secrets: ['SOCIAL_OPENAI_API_KEY'] }, request => safe(() => {
   const uid = uidFor(request);
-  if (!process.env.OPENAI_API_KEY) throw new HttpsError('failed-precondition', 'AI captions are temporarily unavailable.');
+  const key = process.env.SOCIAL_OPENAI_API_KEY?.trim();
+  if (!key || /\s/.test(key)) throw new HttpsError('failed-precondition', 'AI captions are temporarily unavailable.');
   return core.generate(getFirestore('social-studio'), uid, request.data,
-    enabled.value() === 'true', fields => core.openAiCaption(fields, process.env.OPENAI_API_KEY));
+    enabled.value() === 'true', fields => core.openAiCaption(fields, key));
 }));
+

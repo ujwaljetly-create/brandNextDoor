@@ -16,8 +16,10 @@ schedule content, collect engagement, charge AI credits, or change the wallet.
   database and existing AI wallet rules are unaffected.
 - Keep the existing `SOCIAL_PILOT_UIDS` allowlist in
   `functions/.env.brandnextdoor`. Confirm it contains only your private test UIDs.
-- The caption function uses the existing Firebase Secret Manager secret
-  `OPENAI_API_KEY`. Do not rotate it, paste it into Flutter, or commit it.
+- The caption function now uses a dedicated Firebase Secret Manager secret
+  `SOCIAL_OPENAI_API_KEY`, separate from the existing wallet's `OPENAI_API_KEY`.
+  Use a new OpenAI project API key; do not change the wallet's secret, paste a
+  key into Flutter, or commit any key.
 - Keep the app private. The named database Admin SDK API is preview; App Check,
   production IAM and existing AI-wallet rules still require review before
   enabling broad seller access. Do not use placeholder website details for any
@@ -60,7 +62,17 @@ SOCIAL_CONTENT_PILOT_ENABLED=true
 ```
 
 The flag defaults to false; manual drafts remain available to allowlisted users
-even with generation disabled. Deploy only the new endpoints:
+even with generation disabled. Before deploying, create the dedicated secret with
+
+```cmd
+firebase functions:secrets:set SOCIAL_OPENAI_API_KEY --project brandnextdoor
+```
+
+Enter a valid OpenAI project API key at the hidden prompt. If the CLI says the
+new secret already exists and offers to redeploy or destroy versions, decline
+the combined action and use targeted deployment.
+
+Deploy only the new endpoints:
 
 ```cmd
 firebase deploy --only functions:manageSocialDrafts,functions:generateSocialCaption --project brandnextdoor
@@ -172,7 +184,7 @@ record an allowlisted reason and, when known, an HTTP status. The server does
 not log the API key, raw provider response, user identity or prompt. A failed
 provider attempt still uses the pilot allowance.
 
-For this patch, deploy only the modified caption function after pulling:
+For this patch, create the dedicated secret as described above, then deploy only the modified caption function after pulling:
 
 ```cmd
 firebase deploy --only functions:generateSocialCaption --project brandnextdoor
@@ -191,3 +203,31 @@ share raw credentials, customer prompts, or Meta tokens. Existing Instagram
 functions, draft management callable, wallet functions and Firestore rules are
 unchanged by this patch. Flutter regression tests must be run on a machine with
 the Flutter SDK; Node tests run with mocked Firebase and OpenAI.
+
+
+## Dedicated OpenAI credential after HTTP 401
+
+The live caption function reached the AI provider, but the provider returned
+401 (authentication rejected). The existing App Check warning is separate:
+the user was authenticated and enforcement was disabled for this private pilot.
+App Check still must be configured and tested before public launch.
+
+For the existing pilot, create a **new OpenAI project API key** with the
+permissions needed to use the Chat Completions endpoint. Use the OpenAI API
+dashboard, not a ChatGPT login or subscription credential. Store the key in
+a new secret:
+
+```cmd
+firebase functions:secrets:set SOCIAL_OPENAI_API_KEY --project brandnextdoor
+firebase deploy --only functions:generateSocialCaption --project brandnextdoor
+```
+
+The caption callable binds only this new secret. Do not overwrite, rotate,
+delete or prune `OPENAI_API_KEY`; the deployed wallet uses that separate
+credential. Do not redeploy other functions or Firestore rules for this fix.
+The wallet, Meta connection, saved drafts, allowlist, App Check configuration
+and existing caption-attempt counters are unchanged. No Flutter changes or
+new app installation are necessary for this server-only correction. Confirm
+the new function deployment, then make one caption attempt. If it fails,
+inspect the sanitized function logs before trying again. Previously consumed
+attempts are not automatically restored; the hard pilot limits are retained.

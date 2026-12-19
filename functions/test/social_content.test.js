@@ -31,7 +31,7 @@ const db = {
 class HttpsError extends Error { constructor(code, message) { super(message); this.code = code; } }
 const originalLoad = Module._load;
 const originalFetch = global.fetch;
-const previous = Object.fromEntries(['SOCIAL_PILOT_UIDS','SOCIAL_CONTENT_PILOT_ENABLED','OPENAI_API_KEY'].map(name => [name, process.env[name]]));
+const previous = Object.fromEntries(['SOCIAL_PILOT_UIDS','SOCIAL_CONTENT_PILOT_ENABLED','SOCIAL_OPENAI_API_KEY','OPENAI_API_KEY'].map(name => [name, process.env[name]]));
 const options = [];
 Module._load = function(id, ...args) {
   if (id === 'firebase-functions/v2/https') return { onCall: (opts, fn) => { options.push(opts); return fn; }, HttpsError };
@@ -51,7 +51,8 @@ beforeEach(() => {
   data.clear(); calls = 0; badProvider = false; failure = false; waitProvider = null; httpStatus = null; customResult = null;
   process.env.SOCIAL_PILOT_UIDS = 'a,b,c,d';
   process.env.SOCIAL_CONTENT_PILOT_ENABLED = 'true';
-  process.env.OPENAI_API_KEY = 'fake-test-key';
+  process.env.OPENAI_API_KEY = 'unrelated-wallet-key';
+  process.env.SOCIAL_OPENAI_API_KEY = 'fake-test-key';
   global.fetch = async (url, opts) => {
     calls++;
     assert.equal(url, 'https://api.openai.com/v1/chat/completions');
@@ -79,8 +80,8 @@ after(() => {
   }
 });
 
-test('only allowlisted signed-in users; only caption function binds existing secret', async () => {
-  assert.deepEqual(options[1].secrets, ['OPENAI_API_KEY']);
+test('only allowlisted signed-in users; only caption function binds dedicated secret', async () => {
+  assert.deepEqual(options[1].secrets, ['SOCIAL_OPENAI_API_KEY']);
   assert.equal(options[0].secrets, undefined);
   await assert.rejects(manage(null, { action: 'list' }), { code: 'unauthenticated' });
   await assert.rejects(manage('outside', { action: 'list' }), { code: 'permission-denied' });
@@ -194,4 +195,21 @@ test('empty and oversized generated captions are not reported as completed', asy
   customResult = { caption: 'x'.repeat(1801), hashtags: [] };
   assert.equal((await generate('a', 2)).reason, 'invalid_response');
   assert.equal(calls, 2);
+});
+
+
+test('missing dedicated key never falls back to wallet key or consumes allowance', async () => {
+  delete process.env.SOCIAL_OPENAI_API_KEY;
+  await assert.rejects(generate('a', 1), { code: 'failed-precondition' });
+  assert.equal(calls, 0);
+  assert.equal(data.size, 0);
+  process.env.SOCIAL_OPENAI_API_KEY = '  fake-test-key  ';
+  assert.equal((await generate('a', 1)).status, 'completed');
+  assert.equal(calls, 1);
+});
+test('malformed dedicated key is rejected before provider reservation', async () => {
+  process.env.SOCIAL_OPENAI_API_KEY = 'fake test key';
+  await assert.rejects(generate('a', 1), { code: 'failed-precondition' });
+  assert.equal(calls, 0);
+  assert.equal(data.size, 0);
 });
