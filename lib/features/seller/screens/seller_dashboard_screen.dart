@@ -102,10 +102,13 @@ class _SellerDashboardScreenState extends State<SellerDashboardScreen> {
                   child: ListTile(
                     leading: const Icon(Icons.campaign_outlined, color: _gold),
                     title: const Text('AI Social Studio', style: TextStyle(fontWeight: FontWeight.w800)),
-                    subtitle: const Text('Prepare social posts and connect Facebook or Instagram when available.'),
+                    subtitle: const Text('Create social post drafts and connect Instagram.'),
                     trailing: const Icon(Icons.chevron_right),
                     onTap: () => Navigator.of(context).push(MaterialPageRoute<void>(
-                      builder: (_) => const SocialStudioScreen(),
+                      builder: (_) => SocialStudioScreen(
+                        brandName: brandName,
+                        brandContext: [tagline, (brandData['description'] ?? '').toString()].where((value) => value.trim().isNotEmpty).join('\n'),
+                      ),
                     )),
                   ),
                 ),
@@ -215,3 +218,4 @@ class _SellerDashboardScreenState extends State<SellerDashboardScreen> {
 
   Widget _tab(String text, bool active, [VoidCallback? tap]) => Expanded(child: InkWell(onTap: tap, child: Padding(padding: const EdgeInsets.symmetric(vertical: 8), child: Column(children: [Text(text, style: TextStyle(color: active ? _navy : const Color(0xFF7A858B), fontWeight: active ? FontWeight.w800 : FontWeight.w500)), const SizedBox(height: 7), Container(height: 2, color: active ? _gold : Colors.transparent)]))));
 }
+

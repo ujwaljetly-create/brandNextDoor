@@ -1,4 +1,6 @@
 const existing = require('./index');
 const orders = require('./orders');
 const social = require('./social');
-module.exports = { ...existing, ...orders, ...social };
+const socialContent = require('./social_content');
+module.exports = { ...existing, ...orders, ...social, ...socialContent };
+

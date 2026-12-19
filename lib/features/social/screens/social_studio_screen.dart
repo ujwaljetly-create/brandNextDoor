@@ -1,10 +1,13 @@
 import 'package:flutter/material.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import '../services/social_connection_service.dart';
+import '../widgets/social_draft_workspace.dart';
 
 /// Private Instagram connection pilot. Publishing remains disabled.
 class SocialStudioScreen extends StatefulWidget {
-  const SocialStudioScreen({super.key});
+  const SocialStudioScreen({super.key, this.brandName = '', this.brandContext = ''});
+  final String brandName;
+  final String brandContext;
 
   @override
   State<SocialStudioScreen> createState() => _SocialStudioScreenState();
@@ -16,8 +19,6 @@ class _SocialStudioScreenState extends State<SocialStudioScreen>
   static const gold = Color(0xFFC99245);
   static const cream = Color(0xFFF8F3EA);
 
-  final _idea = TextEditingController();
-  final _caption = TextEditingController();
   final _social = SocialConnectionService();
   bool _busy = false;
   bool _enabled = false;
@@ -128,15 +129,7 @@ class _SocialStudioScreenState extends State<SocialStudioScreen>
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
-    _idea.dispose();
-    _caption.dispose();
     super.dispose();
-  }
-
-  void _notReady(String feature) {
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(content: Text('$feature will be available after secure Meta account integration.')),
-    );
   }
 
   @override
@@ -167,45 +160,10 @@ class _SocialStudioScreenState extends State<SocialStudioScreen>
             ]),
             const SizedBox(height: 20),
             _section('Post workspace', [
-              const Padding(
-                padding: EdgeInsets.only(bottom: 12),
-                child: Text('Start drafting a promotion. AI generation and publishing will be enabled after backend integration.',
-                    style: TextStyle(color: Color(0xFF65727A))),
-              ),
-              TextField(
-                controller: _idea,
-                maxLines: 3,
-                decoration: const InputDecoration(
-                  labelText: 'What would you like to promote?',
-                  hintText: 'e.g. New handmade candles available this weekend',
-                  border: OutlineInputBorder(),
-                ),
-              ),
-              const SizedBox(height: 12),
-              OutlinedButton.icon(
-                onPressed: () => _notReady('AI post generation'),
-                icon: const Icon(Icons.auto_awesome),
-                label: const Text('Generate with AI — coming soon'),
-              ),
-              const SizedBox(height: 12),
-              TextField(
-                controller: _caption,
-                maxLines: 5,
-                decoration: const InputDecoration(
-                  labelText: 'Caption draft',
-                  hintText: 'Write your caption here',
-                  border: OutlineInputBorder(),
-                ),
-              ),
-              const SizedBox(height: 12),
-              FilledButton.icon(
-                onPressed: null,
-                icon: const Icon(Icons.send_outlined),
-                label: const Text('Publishing — coming soon'),
-              ),
-              const SizedBox(height: 6),
-              const Text('Drafts are not saved yet. Publishing is not enabled in this pilot.',
-                  style: TextStyle(fontSize: 12, color: Color(0xFF65727A))),
+              if (_enabled && _loadedUid != null && _loadedUid == FirebaseAuth.instance.currentUser?.uid)
+                SocialDraftWorkspace(key: ValueKey(_loadedUid), uid: _loadedUid!, brandName: widget.brandName, brandContext: widget.brandContext)
+              else
+                const Text('Drafts are available to selected testers. Refresh your connection to check access.'),
             ]),
             const SizedBox(height: 20),
             _section('Engagement', [
@@ -285,3 +243,4 @@ class _SocialStudioScreenState extends State<SocialStudioScreen>
     ];
   }
 }
+
