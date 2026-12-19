@@ -6,7 +6,7 @@ const core = require('../social_content_core');
 const { createHash } = require('node:crypto');
 const key = uid => createHash('sha256').update(uid).digest('hex');
 const data = new Map();
-let queue = Promise.resolve(), calls = 0, badProvider = false, failure = false, waitProvider;
+let queue = Promise.resolve(), calls = 0, badProvider = false, failure = false, waitProvider, httpStatus, customResult;
 const ref = path => ({ path, collection: name => ({ doc: id => ref(path + '/' + name + '/' + id) }) });
 const db = {
   collection: name => ({ doc: id => ref(name + '/' + id) }),
@@ -48,7 +48,7 @@ const manage = (uid, fields) => handlers.manageSocialDrafts(req(uid, fields));
 const generate = (uid, n, fields = payload) => handlers.generateSocialCaption(req(uid, { ...fields, requestId: id(n) }));
 const save = (uid, n = 1, version = 0) => manage(uid, { action: 'save', id: id(n), expectedVersion: version, ...payload, caption: 'Handmade candles', hashtags: ['#candles', '#Candles'] });
 beforeEach(() => {
-  data.clear(); calls = 0; badProvider = false; failure = false; waitProvider = null;
+  data.clear(); calls = 0; badProvider = false; failure = false; waitProvider = null; httpStatus = null; customResult = null;
   process.env.SOCIAL_PILOT_UIDS = 'a,b,c,d';
   process.env.SOCIAL_CONTENT_PILOT_ENABLED = 'true';
   process.env.OPENAI_API_KEY = 'fake-test-key';
@@ -65,9 +65,10 @@ beforeEach(() => {
     assert.equal(body.reasoning_effort, 'none');
     if (waitProvider) await waitProvider;
     if (failure) throw new Error('sensitive provider exception fake-test-key');
+    if (httpStatus) return { ok: false, status: httpStatus };
     return { ok: true, json: async () => ({
       model: 'gpt-5.4-mini', usage: { prompt_tokens: 100, completion_tokens: 50, total_tokens: 150 },
-      choices: [{ finish_reason: 'stop', message: { content: badProvider ? 'malformed' : JSON.stringify({ caption: 'Meet our new handmade candles!', hashtags: ['#candles'] }) } }],
+      choices: [{ finish_reason: 'stop', message: { content: badProvider ? 'malformed' : JSON.stringify(customResult ?? { caption: 'Meet our new handmade candles!', hashtags: ['#candles'] }) } }],
     }) };
   };
 });
@@ -136,11 +137,11 @@ test('simultaneous requests with same ID only call provider once', async () => {
 });
 test('failed generation consumes one attempt, is replay-safe, records known usage and hides provider errors', async () => {
   badProvider = true;
-  assert.deepEqual(await generate('a', 1), { status: 'failed', remaining: 9 });
+  assert.deepEqual(await generate('a', 1), { status: 'failed', reason: 'invalid_response', remaining: 9 });
   assert.equal(data.get('captionUsage/' + key('a') + '/requests/' + id(1)).usage.total_tokens, 150);
-  assert.deepEqual(await generate('a', 1), { status: 'failed', remaining: 9 });
+  assert.deepEqual(await generate('a', 1), { status: 'failed', reason: 'invalid_response', remaining: 9 });
   failure = true;
-  assert.deepEqual(await generate('a', 2), { status: 'failed', remaining: 8 });
+  assert.deepEqual(await generate('a', 2), { status: 'failed', reason: 'provider_unavailable', remaining: 8 });
   assert.equal(calls, 2);
   assert(!JSON.stringify([...data.values()]).includes('sensitive provider exception'));
 });
@@ -161,6 +162,36 @@ test('stale reserved requests fail closed instead of making another provider cal
   data.set('captionUsage/' + key('a'), { uid: 'a', used: 1 });
   data.set('captionUsage/pilot-total', { used: 1 });
   data.set('captionUsage/' + key('a') + '/requests/' + id(1), { digest, status: 'pending', startedAt: 1 });
-  assert.deepEqual(await core.generate(db, 'a', fields, true, () => { throw Error('must not call provider'); }, () => 130000), { status: 'failed', remaining: 9 });
+  assert.deepEqual(await core.generate(db, 'a', fields, true, () => { throw Error('must not call provider'); }, () => 130000), { status: 'failed', reason: 'request_expired', remaining: 9 });
   assert.equal(calls, 0);
+});
+
+test('valid caption survives malformed AI hashtags without weakening saved-draft validation', async () => {
+  customResult = { caption: 'Our new candles are here!', hashtags: ['#candles', '#Candles', '#bad-tag', '#two words', 'handmade', '', '#local'] };
+  const result = await generate('a', 1);
+  assert.deepEqual(result, { status: 'completed', caption: 'Our new candles are here!', hashtags: ['#candles', '#handmade', '#local'], remaining: 9 });
+  customResult = { caption: 'A usable caption', hashtags: ['#bad-tag'] };
+  const captionOnly = await generate('a', 2);
+  assert.equal(captionOnly.status, 'completed');
+  assert.deepEqual(captionOnly.hashtags, []);
+  assert.equal(calls, 2);
+  await assert.rejects(manage('a', { action: 'save', id: id(1), expectedVersion: 0, ...payload, caption: 'Test', hashtags: ['#bad-tag'] }), { code: 'invalid-argument' });
+});
+test('known provider configuration and rate-limit errors return safe diagnostics and never retry', async () => {
+  httpStatus = 404;
+  const missing = await generate('a', 1);
+  assert.deepEqual(missing, { status: 'failed', reason: 'provider_configuration', remaining: 9 });
+  assert.deepEqual(await generate('a', 1), missing);
+  assert.equal(data.get('captionUsage/' + key('a') + '/requests/' + id(1)).httpStatus, 404);
+  httpStatus = 429;
+  assert.deepEqual(await generate('a', 2), { status: 'failed', reason: 'provider_limit', remaining: 8 });
+  assert.equal(calls, 2);
+  assert(!JSON.stringify([...data.values()]).includes('fake-test-key'));
+});
+test('empty and oversized generated captions are not reported as completed', async () => {
+  customResult = { caption: '', hashtags: ['#candles'] };
+  assert.equal((await generate('a', 1)).reason, 'invalid_response');
+  customResult = { caption: 'x'.repeat(1801), hashtags: [] };
+  assert.equal((await generate('a', 2)).reason, 'invalid_response');
+  assert.equal(calls, 2);
 });

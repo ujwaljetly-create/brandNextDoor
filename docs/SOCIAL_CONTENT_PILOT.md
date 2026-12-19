@@ -151,3 +151,43 @@ Next milestone: validate this pilot end-to-end, then separately introduce
 image generation under a reviewed wallet/cost model, image storage, user
 confirmation and guarded Instagram publishing. Facebook Page integration
 and engagement metrics will follow separately.
+
+## Caption and saved-draft interaction regression checks
+
+The remaining AI attempts now appear immediately above **Generate AI caption &
+hashtags**, not at the top of the workspace. Generated text should appear in the
+Caption and Hashtags fields, with an automatic scroll to the caption and a visible
+confirmation. If generation fails, the inline status and a snackbar explain the
+failure. If the response is pending, **Check AI request** reuses the same request
+ID; changing the idea starts a different request.
+
+Tap a saved draft from the bottom of the page. The app should return to the
+editor, indicate **Editing saved draft**, and populate the values that were
+actually saved. An idea-only draft has an empty caption by design. The row and
+confirmation distinguish it from a draft with an existing caption.
+
+Invalid AI-generated hashtags are filtered so a usable caption is not lost;
+seller-edited drafts still use the strict validation rules. Provider failures
+record an allowlisted reason and, when known, an HTTP status. The server does
+not log the API key, raw provider response, user identity or prompt. A failed
+provider attempt still uses the pilot allowance.
+
+For this patch, deploy only the modified caption function after pulling:
+
+```cmd
+firebase deploy --only functions:generateSocialCaption --project brandnextdoor
+flutter test test/social_draft_workspace_test.dart
+flutter run
+```
+
+If generation still fails, the developer can inspect the sanitized diagnostics:
+
+```cmd
+firebase functions:log --only generateSocialCaption --project brandnextdoor
+```
+
+Look for `Social caption generation failed` and the reason/HTTP status. Do not
+share raw credentials, customer prompts, or Meta tokens. Existing Instagram
+functions, draft management callable, wallet functions and Firestore rules are
+unchanged by this patch. Flutter regression tests must be run on a machine with
+the Flutter SDK; Node tests run with mocked Firebase and OpenAI.
