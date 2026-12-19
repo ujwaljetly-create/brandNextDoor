@@ -10,6 +10,7 @@ const core = require('./social_core');
 const pilotUids = defineString('SOCIAL_PILOT_UIDS', { default: '' });
 const metaAppId = defineString('SOCIAL_META_APP_ID', { default: '1769266224290074' });
 const metaConfigId = defineString('SOCIAL_META_CONFIG_ID', { default: '1193410410337969' });
+const allowTemplate = defineString('SOCIAL_ALLOW_TEMPLATE_SCOPES', { default: 'false' });
 const metaSecret = defineSecret('SOCIAL_META_APP_SECRET');
 const tokenKey = defineSecret('SOCIAL_TOKEN_KEY');
 const options = { region: 'us-central1', maxInstances: 3, timeoutSeconds: 60 };
@@ -28,6 +29,12 @@ function authUid(request, requirePilot = true) {
 }
 function expireAfter(ms) { return Timestamp.fromMillis(Date.now() + ms); }
 function config() { return { appId: metaAppId.value(), configId: metaConfigId.value() }; }
+function templateEnabled() {
+  // This exception is bound to the exact existing configuration and remains
+  // disabled by default. Only an allowlisted user can reach the token exchange.
+  return allowTemplate.value() === 'true' &&
+    metaAppId.value() === '1769266224290074' && metaConfigId.value() === '1193410410337969';
+}
 function statusMessage(status) {
   return ({
     created: 'Open the Meta login link to continue.',
@@ -138,11 +145,14 @@ exports.socialOAuthCallback = onRequest({ ...options, secrets: [metaSecret, toke
       return browserPage(res, 200, 'Connection cancelled.');
     }
     try {
-      const result = await core.exchangeAndDiscover({ appId: config().appId, appSecret: metaSecret.value(), code: req.query.code });
+      const result = await core.exchangeAndDiscover({
+        appId: config().appId, appSecret: metaSecret.value(), code: req.query.code,
+        allowTemplateScopes: templateEnabled(),
+      });
       if (result.accounts.length === 0) throw new Error('no_instagram_assets');
       const encrypted = core.sealToken(result.token, tokenKey.value(), uid, state.attemptId);
       if (!await finalize(database, ref, state.attemptId, uid, {
-        status: 'ready', accounts: result.accounts, encrypted, expiresAt: expireAfter(core.TTL_MS),
+        status: 'ready', accounts: result.accounts, scopes: result.scopes, encrypted, expiresAt: expireAfter(core.TTL_MS),
       })) return browserPage(res, 400, 'This connection request expired or was replaced.');
       return browserPage(res, 200, 'Meta authorization received. Confirm your Instagram account in the app.');
     } catch (_) {
@@ -196,8 +206,11 @@ exports.confirmSocialConnection = onCall(options, async (request) => {
         throw new HttpsError('failed-precondition', 'This connection request expired. Please start again.');
       }
       const account = core.normalizeAccounts(record.accounts).find((item) => item.id === accountId);
-      if (!account || !record.encrypted) throw new HttpsError('permission-denied', 'This account was not authorized.');
-      tx.set(connectionRef(database, uid), { uid, account, attemptId, encrypted: record.encrypted, connectedAt: Timestamp.now() });
+      if (!account || !record.encrypted || !core.validScopes(record.scopes, templateEnabled())) {
+        throw new HttpsError('permission-denied', 'This account was not authorized.');
+      }
+      tx.set(connectionRef(database, uid), { uid, account, attemptId, encrypted: record.encrypted,
+        scopes: record.scopes, connectedAt: Timestamp.now() });
       tx.delete(attempt);
       tx.update(session, { attemptId: FieldValue.delete() });
     });

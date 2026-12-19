@@ -10,6 +10,13 @@ const NONCE = /^[A-Za-z0-9_-]{43}$/;
 const META_ID = /^[0-9]{1,30}$/;
 const REQUIRED_SCOPE = 'instagram_basic';
 const ALLOWED_SCOPES = new Set([REQUIRED_SCOPE, 'public_profile', 'business_management']);
+// Accept exactly the additional permissions in the existing Meta Unified
+// Login template only when the private pilot explicitly opts in. This does not
+// authorize any new API calls or change the default least-privilege policy.
+const TEMPLATE_EXTRA_SCOPES = new Set([
+  'ads_management', 'ads_read', 'instagram_manage_messages',
+  'instagram_manage_comments', 'instagram_content_publish',
+]);
 
 function randomNonce() { return crypto.randomBytes(32).toString('base64url'); }
 function randomId() { return crypto.randomBytes(16).toString('hex'); }
@@ -46,9 +53,13 @@ function loginUrl({ appId, configId, state }) {
   }).toString();
   return url.toString();
 }
-function validDebug(data, appId, now = Date.now()) {
-  if (!data || data.is_valid !== true || String(data.app_id) !== appId || !Array.isArray(data.scopes)) return false;
-  if (!data.scopes.includes(REQUIRED_SCOPE) || !data.scopes.every((s) => ALLOWED_SCOPES.has(s))) return false;
+function validScopes(scopes, allowTemplateScopes = false) {
+  return Array.isArray(scopes) && scopes.includes(REQUIRED_SCOPE) &&
+    scopes.every((s) => ALLOWED_SCOPES.has(s) || (allowTemplateScopes === true && TEMPLATE_EXTRA_SCOPES.has(s)));
+}
+function validDebug(data, appId, now = Date.now(), allowTemplateScopes = false) {
+  if (!data || data.is_valid !== true || String(data.app_id) !== appId ||
+      !validScopes(data.scopes, allowTemplateScopes)) return false;
   // Meta may report 0 for a non-expiring system-user token.
   return [data.expires_at, data.data_access_expires_at].every((v) =>
     v == null || (Number.isSafeInteger(v) && (v === 0 || v * 1000 > now)));
@@ -97,14 +108,14 @@ async function graphGet(path, params, bearer, fetcher = fetch) {
   if (!result || result.error) throw new Error('meta_request_failed');
   return result;
 }
-async function exchangeAndDiscover({ appId, appSecret, code, fetcher = fetch }) {
+async function exchangeAndDiscover({ appId, appSecret, code, allowTemplateScopes = false, fetcher = fetch }) {
   const tokenResult = await graphGet('oauth/access_token', {
     client_id: appId, client_secret: appSecret, redirect_uri: REDIRECT_URI, code,
   }, null, fetcher);
   const token = tokenResult.access_token;
   if (typeof token !== 'string' || !token || token.length > 16000) throw new Error('invalid_token');
   const debug = await graphGet('debug_token', { input_token: token }, appId + '|' + appSecret, fetcher);
-  if (!validDebug(debug.data, appId)) throw new Error('permissions_unexpected');
+  if (!validDebug(debug.data, appId, Date.now(), allowTemplateScopes)) throw new Error('permissions_unexpected');
   const proof = crypto.createHmac('sha256', appSecret).update(token).digest('hex');
   const rows = [];
   let after;
@@ -114,7 +125,7 @@ async function exchangeAndDiscover({ appId, appSecret, code, fetcher = fetch }) 
     const result = await graphGet('me/assigned_instagram_accounts', params, token, fetcher);
     if (!Array.isArray(result.data)) throw new Error('invalid_assets');
     rows.push(...result.data);
-    if (!result.paging?.next) return { token, accounts: normalizeAccounts(rows) };
+    if (!result.paging?.next) return { token, accounts: normalizeAccounts(rows), scopes: [...new Set(debug.data.scopes)] };
     after = result.paging?.cursors?.after;
     if (typeof after !== 'string' || !after || after.length > 2048) throw new Error('invalid_pagination');
   }
@@ -122,5 +133,5 @@ async function exchangeAndDiscover({ appId, appSecret, code, fetcher = fetch }) 
 }
 module.exports = {
   REDIRECT_URI, TTL_MS, ID, NONCE, META_ID, randomNonce, randomId, hash, isLive, parseState,
-  canLaunch, canConsume, loginUrl, validDebug, normalizeAccounts, sealToken, openToken, exchangeAndDiscover,
+  canLaunch, canConsume, loginUrl, validScopes, validDebug, normalizeAccounts, sealToken, openToken, exchangeAndDiscover,
 };

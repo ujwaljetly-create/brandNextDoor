@@ -48,10 +48,22 @@ const database = {
 const originalLoad = Module._load;
 const originalFetch = global.fetch;
 const pilot = { value: 'tester-a,tester-b' };
+let templateFlag = 'false';
+let configOverride = CONFIG;
+const templateScopes = [
+  'ads_management', 'ads_read', 'instagram_manage_messages',
+  'instagram_manage_comments', 'instagram_content_publish',
+];
 Module._load = function(id, ...args) {
   if (id === 'firebase-functions/v2/https') return { onCall: (_, fn) => fn, onRequest: (_, fn) => fn, HttpsError };
   if (id === 'firebase-functions/params') return {
-    defineString: (key, { default: value }) => ({ value: () => key === 'SOCIAL_PILOT_UIDS' ? pilot.value : value }),
+    defineString: (key, { default: value }) => ({
+      value: () => ({
+        SOCIAL_PILOT_UIDS: pilot.value,
+        SOCIAL_ALLOW_TEMPLATE_SCOPES: templateFlag,
+        SOCIAL_META_CONFIG_ID: configOverride,
+      })[key] ?? value,
+    }),
     defineSecret: (key) => ({ value: () => key === 'SOCIAL_TOKEN_KEY' ? KEY : SECRET }),
   };
   if (id === 'firebase-admin/firestore') return {
@@ -75,6 +87,8 @@ beforeEach(() => {
   noAssets = false;
   badApp = false;
   pilot.value = 'tester-a,tester-b';
+  templateFlag = 'false';
+  configOverride = CONFIG;
   global.fetch = async (url, options) => {
     metaCalls.push({ url, options });
     assert.equal(url.hostname, 'graph.facebook.com');
@@ -129,7 +143,7 @@ async function launch(initial) {
   assert.equal(res.statusCode, 302);
   const url = new URL(res.location);
   assert.equal(url.hostname, 'www.facebook.com');
-  assert.equal(url.searchParams.get('config_id'), CONFIG);
+  assert.equal(url.searchParams.get('config_id'), configOverride);
   assert.equal(url.searchParams.get('response_type'), 'code');
   assert.equal(url.searchParams.has('scope'), false);
   assert.equal(url.searchParams.get('redirect_uri'), core.REDIRECT_URI);
@@ -249,4 +263,42 @@ test('expired or missing required permission is rejected', () => {
   assert(!core.validDebug({ ...valid, scopes: [] }, APP));
   assert(!core.validDebug({ ...valid, expires_at: 1 }, APP));
   assert(!core.validDebug({ ...valid, is_valid: false }, APP));
+});
+
+test('explicitly opted-in existing template connects only an allowlisted tester', async () => {
+  templateFlag = 'true';
+  extraScopes = templateScopes;
+  const { initial } = await complete();
+  const pending = await handlers.getSocialAccounts(req('tester-a'));
+  assert.equal(pending.pending.status, 'ready');
+  assert.equal(metaCalls.length, 3);
+  assert.equal(metaCalls.every((call) => !call.options.method || call.options.method === 'GET'), true);
+  assert(!JSON.stringify(pending).includes(TOKEN));
+  assert(!JSON.stringify(pending).includes('ads_management'));
+  await assert.rejects(handlers.startSocialConnection(req('outsider')), { code: 'permission-denied' });
+  await handlers.confirmSocialConnection(req('tester-a', { attemptId: initial.id, accountId: '10' }));
+  assert.equal((await handlers.getSocialAccounts(req('tester-a'))).account.username, 'test_shop');
+  const saved = data.get('connections/' + core.hash('tester-a'));
+  assert.deepEqual(saved.scopes, ['instagram_basic', ...templateScopes]);
+  assert(!JSON.stringify([...data.values()]).includes(TOKEN));
+});
+test('unknown permissions or a different configuration are rejected even if template opt-in is true', async () => {
+  templateFlag = 'true';
+  extraScopes = [...templateScopes, 'pages_manage_posts'];
+  await complete();
+  assert.equal((await handlers.getSocialAccounts(req('tester-a'))).pending.status, 'failed');
+  assert.equal(metaCalls.length, 2);
+  extraScopes = templateScopes;
+  configOverride = '111111111111111';
+  await complete('tester-b');
+  assert.equal((await handlers.getSocialAccounts(req('tester-b'))).pending.status, 'failed');
+  assert.equal(metaCalls.length, 4);
+});
+test('disabling the template opt-in prevents confirming a pending broad-scope connection', async () => {
+  templateFlag = 'true';
+  extraScopes = templateScopes;
+  const { initial } = await complete();
+  templateFlag = 'false';
+  await assert.rejects(handlers.confirmSocialConnection(req('tester-a', { attemptId: initial.id, accountId: '10' })), { code: 'permission-denied' });
+  assert.equal((await handlers.getSocialAccounts(req('tester-a'))).account, null);
 });

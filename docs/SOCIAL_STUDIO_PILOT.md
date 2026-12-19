@@ -35,7 +35,7 @@ other feature to write to this database. The Admin SDK named-database API is in
 preview: this pilot must not be released to external sellers using that preview
 without validating/replacing the database adapter with a supported production API.
 
-## 2. Meta dashboard: configure minimal access
+## 2. Meta dashboard: select the login configuration
 
 Open your Meta app (ID `1769266224290074`), Instagram > API setup with Unified
 login. Keep the app in Development/private testing mode and use a professional
@@ -52,12 +52,28 @@ settings if shown. Do not generate a manual access token. Use the **main Meta
 app secret**, not the Instagram App Secret. Use a Business Integration System
 User token configuration with the Instagram professional account asset type.
 
-For the connection-only pilot, request `instagram_basic` only, plus
-`business_management` / `public_profile` if Meta requires them. Remove ads,
-messaging, publishing and comment permissions. If the existing template is
-not editable, create a custom minimal configuration and use that configuration
-ID in step 3. The server rejects a token containing any unexpected permission,
-including ads or messages. Do not relax the check to make a failing login work.
+Least privilege remains the default: `instagram_basic`, plus
+`business_management` / `public_profile` if Meta requires them. For the
+existing template configuration `1193410410337969`, the developer has elected
+to retain all of its current permissions during private testing. The server
+can explicitly opt into exactly these five additional scopes:
+
+- `ads_management`
+- `ads_read`
+- `instagram_manage_messages`
+- `instagram_manage_comments`
+- `instagram_content_publish`
+
+Use the flag in step 3 only for your own pilot/test assets. This is broader
+access than the connection feature needs: the resulting encrypted token may
+actually possess those privileges even though the app never calls advertising,
+messaging, comment or publishing APIs. Do not select an ad account or other
+unnecessary asset during consent. Unexpected scopes outside the known template
+are still rejected. The exception is bound to this exact Meta app and
+configuration and disabled by default. Before public rollout, disconnect,
+revoke the broad test grants in Meta, and use separately reviewed, minimal
+configurations for the actual features. Turning off the flag does not itself
+revoke a previously issued token.
 
 References:
 - https://developers.facebook.com/documentation/facebook-login/facebook-login-for-business
@@ -93,10 +109,13 @@ Keep the file local.
 SOCIAL_PILOT_UIDS=YOUR_EXISTING_TEST_FIREBASE_UID
 SOCIAL_META_APP_ID=1769266224290074
 SOCIAL_META_CONFIG_ID=1193410410337969
+SOCIAL_ALLOW_TEMPLATE_SCOPES=true
 ```
 
-If you created a new minimal configuration, use its ID instead. Multiple UIDs
-can be comma-separated; keep the list small. An empty list disables connection.
+The last flag explicitly opts into the existing broader template for this
+private pilot only. If you created a new minimal configuration, use its ID
+instead and set the flag to `false`. Multiple UIDs can be comma-separated;
+keep the list small. An empty list disables connection.
 
 Set the brand-new Secret Manager secrets from the repo root:
 
@@ -168,7 +187,9 @@ and require Firebase Authentication. Enable pilot only after security checks.
 - Token discovery uses Meta Graph API v26.0, `/me/assigned_instagram_accounts`.
   Verify the returned token type, scopes and account edge against this new
   Unified Login configuration in the real pilot. The backend deliberately
-  fails closed on unknown scopes or errors.
+  fails closed on unknown scopes or errors. The known template exception is
+  explicit and applies only to the private allowlisted pilot; it never enables
+  advertising, messaging, commenting or publication actions.
 - The database is private and tokens are AES-256-GCM encrypted with a server-only
   key. Pending encrypted credentials expire; confirmed credentials remain until
   disconnect or operator cleanup. The server does not print Meta responses,
