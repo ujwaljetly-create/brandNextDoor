@@ -1,7 +1,8 @@
 import 'package:flutter/material.dart';
+import 'package:firebase_auth/firebase_auth.dart';
+import '../services/social_connection_service.dart';
 
-/// Phase 1 shell. Meta OAuth and publishing are intentionally disabled until
-/// app review, server-side token exchange and permission checks are ready.
+/// Private Instagram connection pilot. Publishing remains disabled.
 class SocialStudioScreen extends StatefulWidget {
   const SocialStudioScreen({super.key});
 
@@ -9,18 +10,124 @@ class SocialStudioScreen extends StatefulWidget {
   State<SocialStudioScreen> createState() => _SocialStudioScreenState();
 }
 
-class _SocialStudioScreenState extends State<SocialStudioScreen> {
+class _SocialStudioScreenState extends State<SocialStudioScreen>
+    with WidgetsBindingObserver {
   static const navy = Color(0xFF0C2430);
   static const gold = Color(0xFFC99245);
   static const cream = Color(0xFFF8F3EA);
 
   final _idea = TextEditingController();
   final _caption = TextEditingController();
-  bool facebook = false;
-  bool instagram = false;
+  final _social = SocialConnectionService();
+  bool _busy = false;
+  bool _enabled = false;
+  String? _error;
+  String? _loadedUid;
+  Map<String, dynamic>? _accountData;
+  Map<String, dynamic>? _pending;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    _refresh();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) _refresh();
+  }
+
+  Future<void> _run(Future<void> Function() action) async {
+    if (_busy || !mounted) return;
+    final uid = FirebaseAuth.instance.currentUser?.uid;
+    setState(() {
+      _busy = true;
+      _error = null;
+      if (_loadedUid != uid) {
+        _enabled = false;
+        _accountData = null;
+        _pending = null;
+      }
+    });
+    try {
+      await action();
+    } catch (error) {
+      if (mounted && FirebaseAuth.instance.currentUser?.uid == uid) {
+        setState(() => _error = SocialConnectionService.userMessage(error));
+      }
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _load() async {
+    final uid = FirebaseAuth.instance.currentUser?.uid;
+    final data = await _social.loadAccounts();
+    if (!mounted || FirebaseAuth.instance.currentUser?.uid != uid) return;
+    setState(() {
+      _loadedUid = uid;
+      _enabled = data['enabled'] == true;
+      _accountData = data['account'] is Map
+          ? Map<String, dynamic>.from(data['account'] as Map)
+          : null;
+      _pending = data['pending'] is Map
+          ? Map<String, dynamic>.from(data['pending'] as Map)
+          : null;
+    });
+  }
+
+  Future<void> _refresh() => _run(_load);
+
+  Future<void> _connect() => _run(() async {
+        await _social.startInstagramConnection();
+        await _load();
+      });
+
+  Future<void> _confirmAccount(String attemptId, String accountId, String username) async {
+    final uid = FirebaseAuth.instance.currentUser?.uid;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Connect Instagram?'),
+        content: Text('Connect @$username to your Brand Next Door account?'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Cancel')),
+          FilledButton(onPressed: () => Navigator.pop(context, true), child: const Text('Connect')),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted || FirebaseAuth.instance.currentUser?.uid != uid) return;
+    await _run(() async {
+      await _social.confirm(attemptId, accountId);
+      await _load();
+    });
+  }
+
+  Future<void> _disconnect() async {
+    final uid = FirebaseAuth.instance.currentUser?.uid;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Disconnect Instagram?'),
+        content: const Text('This removes the saved connection from Brand Next Door. You can also remove the integration from your Meta business settings.'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Cancel')),
+          FilledButton(onPressed: () => Navigator.pop(context, true), child: const Text('Disconnect')),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted || FirebaseAuth.instance.currentUser?.uid != uid) return;
+    await _run(() async {
+      await _social.disconnect();
+      await _load();
+    });
+  }
+
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _idea.dispose();
     _caption.dispose();
     super.dispose();
@@ -46,17 +153,17 @@ class _SocialStudioScreenState extends State<SocialStudioScreen> {
             const Text('Grow your brand on social media',
                 style: TextStyle(color: navy, fontSize: 23, fontWeight: FontWeight.w800)),
             const SizedBox(height: 8),
-            const Text('Plan promotions, prepare captions, and eventually publish to your connected Facebook Page and Instagram professional account.',
+            const Text('Connect an Instagram professional account and prepare promotions for your brand. Facebook and publishing will follow.',
                 style: TextStyle(color: Color(0xFF65727A))),
             const SizedBox(height: 22),
             _section('Your social accounts', [
-              _account('Facebook Page', Icons.facebook, facebook, () => _notReady('Facebook connection')),
-              _account('Instagram professional', Icons.camera_alt_outlined, instagram, () => _notReady('Instagram connection')),
-              const Padding(
-                padding: EdgeInsets.all(12),
-                child: Text('Accounts are not connected yet. No posts will be published from this screen.',
-                    style: TextStyle(color: Color(0xFF65727A), fontSize: 12)),
+              const ListTile(
+                contentPadding: EdgeInsets.zero,
+                leading: Icon(Icons.facebook, color: navy),
+                title: Text('Facebook Page'),
+                subtitle: Text('Coming soon'),
               ),
+              ..._instagramConnection(),
             ]),
             const SizedBox(height: 20),
             _section('Post workspace', [
@@ -94,10 +201,10 @@ class _SocialStudioScreenState extends State<SocialStudioScreen> {
               FilledButton.icon(
                 onPressed: null,
                 icon: const Icon(Icons.send_outlined),
-                label: const Text('Publish — connect accounts first'),
+                label: const Text('Publishing — coming soon'),
               ),
               const SizedBox(height: 6),
-              const Text('Drafts are not saved yet. Publishing is disabled until the Meta connection is verified.',
+              const Text('Drafts are not saved yet. Publishing is not enabled in this pilot.',
                   style: TextStyle(fontSize: 12, color: Color(0xFF65727A))),
             ]),
             const SizedBox(height: 20),
@@ -126,12 +233,55 @@ class _SocialStudioScreenState extends State<SocialStudioScreen> {
         ]),
       );
 
-  Widget _account(String title, IconData icon, bool connected, VoidCallback onTap) =>
+  List<Widget> _instagramConnection() {
+    final sameUser = _loadedUid == FirebaseAuth.instance.currentUser?.uid;
+    final account = sameUser ? _accountData : null;
+    final pending = sameUser ? _pending : null;
+    final enabled = sameUser && _enabled;
+    final username = account?['username'] as String?;
+    final pendingAccounts = pending?['accounts'];
+    final attemptId = pending?['attemptId'];
+    final message = pending?['message'];
+    return [
       ListTile(
         contentPadding: EdgeInsets.zero,
-        leading: Icon(icon, color: navy),
-        title: Text(title),
-        subtitle: Text(connected ? 'Connected' : 'Not connected'),
-        trailing: TextButton(onPressed: onTap, child: const Text('Connect')),
-      );
+        leading: const Icon(Icons.camera_alt_outlined, color: navy),
+        title: const Text('Instagram professional'),
+        subtitle: Text(username != null ? 'Connected as @$username' : 'Not connected'),
+        trailing: username != null
+            ? TextButton(onPressed: _busy ? null : _disconnect, child: const Text('Disconnect'))
+            : enabled
+                ? TextButton(onPressed: _busy ? null : _connect, child: Text(pending == null ? 'Connect' : 'Start again'))
+                : null,
+      ),
+      if (_busy) const LinearProgressIndicator(),
+      if (_error != null)
+        Padding(
+          padding: const EdgeInsets.symmetric(vertical: 8),
+          child: Text(_error!, style: TextStyle(color: Theme.of(context).colorScheme.error)),
+        ),
+      if (!enabled && !_busy && _error == null)
+        const Text('Account connections are currently available to selected testers only.'),
+      if (enabled && message is String && message.isNotEmpty)
+        Padding(
+          padding: const EdgeInsets.symmetric(vertical: 8),
+          child: Text(message),
+        ),
+      if (enabled && attemptId is String && pendingAccounts is List)
+        for (final item in pendingAccounts)
+          if (item is Map && item['id'] is String && item['username'] is String)
+            OutlinedButton(
+              onPressed: _busy ? null : () => _confirmAccount(attemptId, item['id'] as String, item['username'] as String),
+              child: Text("Confirm @${item['username']}"),
+            ),
+      Align(
+        alignment: Alignment.centerRight,
+        child: TextButton.icon(
+          onPressed: _busy ? null : _refresh,
+          icon: const Icon(Icons.refresh),
+          label: const Text('Refresh connection'),
+        ),
+      ),
+    ];
+  }
 }
