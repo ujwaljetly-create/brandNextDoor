@@ -9,6 +9,7 @@ import 'package:uuid/uuid.dart';
 
 import '../services/social_draft_service.dart';
 import '../services/social_image_service.dart';
+import '../services/social_publish_service.dart';
 
 class SocialDraftWorkspace extends StatefulWidget {
   const SocialDraftWorkspace({
@@ -18,6 +19,7 @@ class SocialDraftWorkspace extends StatefulWidget {
     required this.brandContext,
     this.gateway,
     this.imageGateway,
+    this.publishGateway,
     this.session,
   });
   final String uid;
@@ -25,6 +27,7 @@ class SocialDraftWorkspace extends StatefulWidget {
   final String brandContext;
   final SocialDraftGateway? gateway;
   final SocialImageGateway? imageGateway;
+  final SocialPublishGateway? publishGateway;
   final SocialDraftSession? session;
 
   @override
@@ -54,6 +57,12 @@ class _SocialDraftWorkspaceState extends State<SocialDraftWorkspace> {
   final _imageAnchor = GlobalKey();
   late final SocialImageGateway? _imageService =
       widget.imageGateway ?? (widget.gateway == null ? SocialImageService() : null);
+  late final SocialPublishGateway? _publishService =
+      widget.publishGateway ?? (widget.gateway == null ? SocialPublishService() : null);
+  Map<String, dynamic>? _publishStatus;
+  bool _publishLoading = false;
+  int _publishLoadSeq = 0;
+  String? _publishMessage;
   final _visualBrief = TextEditingController();
   String? _imageId, _imageRequestId, _imageSignature, _imageMessage;
   Uint8List? _imageBytes;
@@ -105,6 +114,7 @@ class _SocialDraftWorkspaceState extends State<SocialDraftWorkspace> {
           _drafts = [];
           _brand.clear(); _context.clear(); _idea.clear(); _caption.clear(); _hashtags.clear(); _visualBrief.clear();
           _imageId = null; _imageBytes = null; _imageRequestId = null;
+          _publishStatus = null; _publishMessage = null; _publishLoadSeq++;
         });
       }
     });
@@ -124,6 +134,7 @@ class _SocialDraftWorkspaceState extends State<SocialDraftWorkspace> {
   void _newDraft() {
     _id = _newId();
     _version = 0;
+    _clearPublishStatus();
     _brand.text = _limit(widget.brandName, 100);
     _context.text = _limit(widget.brandContext, 700);
     _idea.clear(); _caption.clear(); _hashtags.clear();
@@ -138,6 +149,7 @@ class _SocialDraftWorkspaceState extends State<SocialDraftWorkspace> {
   void _open(Map<String, dynamic> draft) {
     _id = draft['id'] as String;
     _version = (draft['version'] as num).toInt();
+    _clearPublishStatus();
     _brand.text = draft['brandName'] as String;
     _context.text = draft['brandContext'] as String;
     _idea.text = draft['idea'] as String;
@@ -207,6 +219,7 @@ class _SocialDraftWorkspaceState extends State<SocialDraftWorkspace> {
   Future<void> _refresh() => _run(() async {
     final data = await _service.manage({'action': 'list'});
     if (_active) setState(() => _apply(data));
+    if (_version > 0) await _refreshPublishStatus();
   });
 
   Future<bool> _confirm(String title, String content, String action) async {
@@ -237,6 +250,7 @@ class _SocialDraftWorkspaceState extends State<SocialDraftWorkspace> {
     _showMessage(_message!);
     _reveal(_editorAnchor);
     if (_imageId != null && _imageBytes == null) await _loadSavedImage();
+    if (_version > 0) await _refreshPublishStatus();
   }
 
   Future<void> _save() => _run(() async {
@@ -263,10 +277,11 @@ class _SocialDraftWorkspaceState extends State<SocialDraftWorkspace> {
       _message = 'Draft saved.';
     });
     if (_imageId != null && _imageBytes == null) await _loadSavedImage();
+    await _refreshPublishStatus();
   }, workingMessage: 'Saving draft…');
 
   Future<void> _delete(Map<String, dynamic> draft) async {
-    if (!await _confirm('Delete this draft?', 'This permanently removes the saved draft.', 'Delete')) return;
+    if (!await _confirm('Delete this draft?', 'This permanently removes the saved draft, not any post already published on Instagram.', 'Delete')) return;
     await _run(() async {
       final result = await _service.manage({'action': 'delete', 'id': draft['id'], 'expectedVersion': draft['version']});
       if (!_active) return;
@@ -500,7 +515,8 @@ class _SocialDraftWorkspaceState extends State<SocialDraftWorkspace> {
                 Text(_caption.text.trim().isEmpty ? 'No caption yet' : _caption.text.trim()),
                 if (_tags.isNotEmpty) ...[const SizedBox(height: 8), Text(_tags.join(' '), style: TextStyle(color: Theme.of(context).colorScheme.primary))],
                 const SizedBox(height: 12),
-                const Text('Preview only — not published. Review the AI image and text for accuracy.', style: TextStyle(fontSize: 12)),
+                if (_imageBytes != null) const Text('AI-generated illustration.'),
+                const Text('Preview only — this view does not publish. Review the AI image and text for accuracy.', style: TextStyle(fontSize: 12)),
               ]))),
         actions: [TextButton(onPressed: () => Navigator.pop(context), child: const Text('Close'))],
       ),
@@ -549,10 +565,182 @@ class _SocialDraftWorkspaceState extends State<SocialDraftWorkspace> {
     ]);
   }
 
+  void _clearPublishStatus() {
+    _publishLoadSeq++;
+    _publishStatus = null;
+    _publishLoading = false;
+    _publishMessage = null;
+  }
+
+  Future<void> _refreshPublishStatus() async {
+    final service = _publishService;
+    if (service == null || !_active || _version < 1) return;
+    final id = _id, version = _version;
+    final seq = ++_publishLoadSeq;
+    setState(() { _publishLoading = true; _publishMessage = null; });
+    try {
+      final result = await service.status(id);
+      if (!_active || _id != id || _version != version || seq != _publishLoadSeq) return;
+      setState(() => _publishStatus = result);
+    } catch (error) {
+      if (_active && _id == id && _version == version && seq == _publishLoadSeq) {
+        setState(() { _publishStatus = null; _publishMessage = SocialPublishService.userMessage(error); });
+      }
+    } finally {
+      if (_active && _id == id && _version == version && seq == _publishLoadSeq) {
+        setState(() => _publishLoading = false);
+      }
+    }
+  }
+
+  bool get _readyToPublish => _version > 0 && !_dirty &&
+      _imageId != null && _imageBytes != null && !_imageLoading &&
+      _caption.text.trim().isNotEmpty;
+
+  Future<void> _publishPost(String action) async {
+    final service = _publishService;
+    final status = _publishStatus;
+    if (!_active || _busy || _publishLoading || service == null || status == null ||
+        status['enabled'] != true) return;
+    final id = _id, version = _version;
+    final account = status['account'];
+    if (action != 'check') {
+      if (!_readyToPublish || account is! Map || account['id'] is! String || account['username'] is! String) return;
+      final accountId = account['id'] as String;
+      final username = account['username'] as String;
+      if (action == 'continue' && (status['draftVersion'] != version || status['targetAccountId'] != accountId)) return;
+      FocusScope.of(context).unfocus();
+      final confirmed = await showDialog<bool>(context: context, builder: (context) => StreamBuilder<String?>(
+        stream: _session.uidChanges,
+        initialData: _session.currentUid,
+        builder: (context, snapshot) {
+          final active = snapshot.data == widget.uid && _active;
+          return AlertDialog(
+            title: Text(action == 'continue' ? 'Continue publishing?' : 'Publish to @$username?'),
+            content: !active ? const Text('Sign in again.') : SizedBox(width: 320,
+              child: SingleChildScrollView(child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
+                Text('@$username', style: const TextStyle(fontWeight: FontWeight.bold)),
+                const SizedBox(height: 10),
+                AspectRatio(aspectRatio: 1, child: Image.memory(_imageBytes!, fit: BoxFit.contain,
+                  errorBuilder: (_, __, ___) => const Text('Image preview unavailable'))),
+                const SizedBox(height: 8),
+                Text(_caption.text.trim()),
+                if (_tags.isNotEmpty) Text(_tags.join(' ')),
+                const SizedBox(height: 8),
+                const Text('AI-generated illustration.'),
+                const SizedBox(height: 12),
+                const Text('This creates a real Instagram feed post, visible according to your Instagram account settings. Your selected image will be briefly accessible to Meta. Review accuracy and confirm you have rights to share it.'),
+              ]))),
+            actions: [
+              TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Cancel')),
+              FilledButton(onPressed: active ? () => Navigator.pop(context, true) : null,
+                child: const Text('Publish now')),
+            ],
+          );
+        },
+      ));
+      if (confirmed != true || !_active || _busy || _id != id || _version != version || !_readyToPublish) return;
+    }
+    final data = <String, dynamic>{'action': action, 'draftId': id};
+    if (action != 'check' && account is Map) {
+      data.addAll({'confirmed': true, 'expectedVersion': version, 'accountId': account['id']});
+    }
+    await _run(() async {
+      ++_publishLoadSeq;
+      setState(() { _publishLoading = false; _publishMessage = null; });
+      try {
+        final result = await service.publish(data);
+        if (!_active || _id != id || _version != version) return;
+        setState(() => _publishStatus = result);
+        if (result['status'] == 'published') _showMessage('Published to Instagram.');
+      } catch (error) {
+        if (_active && _id == id && _version == version) {
+          // Never leave the Publish Now button active on a lost response.
+          setState(() { _publishStatus = null; _publishMessage = SocialPublishService.userMessage(error); });
+        }
+      }
+    }, workingMessage: action == 'check' ? 'Checking Instagram status…' : 'Submitting Instagram post…');
+  }
+
+  Widget _publishingSection() {
+    final data = _publishStatus;
+    final state = data?['status'] as String? ?? 'not_started';
+    final account = data?['account'];
+    final username = account is Map ? account['username'] as String? : null;
+    final authorized = data?['authorized'] == true && username != null;
+    final enabled = data?['enabled'] == true;
+    final canContinue = account is Map && data?['targetAccountId'] == account['id'] &&
+        data?['draftVersion'] == _version;
+    String? explanation;
+    switch (state) {
+      case 'published':
+        explanation = 'Published to @${data?['targetUsername'] ?? 'Instagram'}. This draft cannot be published twice.';
+        break;
+      case 'creating':
+      case 'checking':
+      case 'publishing':
+        explanation = 'A publication request is in progress. Refresh status; do not submit a duplicate.';
+        break;
+      case 'processing':
+        explanation = 'Instagram is preparing your image. Wait about one minute, then continue publishing.';
+        break;
+      case 'failed':
+        explanation = 'This request stopped before publishing. Check permissions or the image, then create a new draft if needed.';
+        break;
+      case 'unknown':
+        explanation = 'Instagram may already have published this post. Check your Instagram profile. A second publish request is blocked.';
+        break;
+    }
+    return Container(
+      margin: const EdgeInsets.symmetric(vertical: 12),
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: const Color(0xFFF8F3EA), borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: const Color(0xFFE6DED2)),
+      ),
+      child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+        Text('Instagram publishing', style: Theme.of(context).textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w700)),
+        const SizedBox(height: 6),
+        if (_version < 1)
+          const Text('Save your image and caption as a draft before publishing.')
+        else ...[
+          if (_publishLoading || (_busy && (_workingMessage?.contains('Instagram') ?? false))) const LinearProgressIndicator(),
+          if (_busy && (_workingMessage?.contains('Instagram') ?? false)) Text(_workingMessage!),
+          if (_publishMessage != null) Padding(padding: const EdgeInsets.symmetric(vertical: 6), child: Text(_publishMessage!)),
+          if (explanation != null) Padding(padding: const EdgeInsets.symmetric(vertical: 6), child: Text(explanation, key: const ValueKey('publish-status'))),
+          if (data != null && !enabled) const Text('Publishing is disabled for this pilot.'),
+          if (data != null && enabled && !authorized && state == 'not_started')
+            const Text('Connect an Instagram account with publishing permission. Refresh status after reconnecting.'),
+          if (enabled && authorized && state == 'not_started') ...[
+            Text('Destination: @$username'),
+            Text('${data?['remaining'] ?? 0} pilot publishing requests remaining · No AI credits deducted'),
+            if (!_readyToPublish) const Text('Save all edits and ensure the image and caption are ready.'),
+            FilledButton.icon(
+              key: const ValueKey('publish-now'),
+              onPressed: !_busy && !_publishLoading && _readyToPublish && (data?['remaining'] is num && (data!['remaining'] as num) > 0)
+                  ? () => _publishPost('start') : null,
+              icon: const Icon(Icons.send_outlined), label: const Text('Publish to Instagram'),
+            ),
+          ],
+          if (enabled && authorized && state == 'processing')
+            FilledButton.icon(
+              onPressed: !_busy && !_publishLoading && _readyToPublish && canContinue ? () => _publishPost('continue') : null,
+              icon: const Icon(Icons.send_outlined), label: const Text('Continue publishing'),
+            ),
+          if (enabled && state == 'unknown')
+            OutlinedButton.icon(onPressed: _busy || _publishLoading ? null : () => _publishPost('check'),
+              icon: const Icon(Icons.fact_check_outlined), label: const Text('Check Instagram status')),
+          OutlinedButton.icon(onPressed: _busy || _publishLoading ? null : _refreshPublishStatus,
+            icon: const Icon(Icons.refresh), label: const Text('Refresh publishing status')),
+        ],
+      ]),
+    );
+  }
+
   Widget _field(TextEditingController controller, String label, int max, {int lines = 1}) => Padding(
     padding: const EdgeInsets.only(bottom: 12),
     child: TextField(controller: controller, enabled: !_busy, maxLength: max, maxLines: lines,
-      onChanged: (_) { if ((_requestId != null || _imageRequestId != null) && _active) setState(() {}); },
+      onChanged: (_) { if (_active) setState(() {}); },
       decoration: InputDecoration(labelText: label, alignLabelWithHint: lines > 1, border: const OutlineInputBorder())),
   );
 
@@ -620,6 +808,7 @@ class _SocialDraftWorkspaceState extends State<SocialDraftWorkspace> {
         if (_imageService != null) _imageSection(),
         const SizedBox(height: 10),
         FilledButton.icon(onPressed: _busy ? null : _save, icon: const Icon(Icons.save_outlined), label: const Text('Save draft')),
+        if (_publishService != null) _publishingSection(),
         OutlinedButton.icon(onPressed: _busy ? null : () async {
           await Clipboard.setData(ClipboardData(text: [_caption.text.trim(), _hashtags.text.trim()].where((value) => value.isNotEmpty).join('\n\n')));
           if (_active) {
@@ -645,7 +834,7 @@ class _SocialDraftWorkspaceState extends State<SocialDraftWorkspace> {
             trailing: IconButton(tooltip: 'Delete draft', onPressed: _busy ? null : () => _delete(draft), icon: const Icon(Icons.delete_outline)),
           ),
         const SizedBox(height: 8),
-        const Text('Direct publishing is not enabled in this pilot.'),
+        const Text('Only explicitly approved Instagram feed posts are published. Scheduling and Facebook are not enabled.'),
       ],
     ]);
   }

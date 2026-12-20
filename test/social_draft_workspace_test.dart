@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:brand_next_door/features/social/services/social_draft_service.dart';
 import 'package:brand_next_door/features/social/services/social_image_service.dart';
+import 'package:brand_next_door/features/social/services/social_publish_service.dart';
 import 'package:brand_next_door/features/social/widgets/social_draft_workspace.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -59,6 +60,28 @@ class _TestImageGateway implements SocialImageGateway {
   }
 }
 
+class _TestPublishGateway implements SocialPublishGateway {
+  final requests = <Map<String, dynamic>>[];
+  String state = 'not_started';
+  Map<String, dynamic> get result => {
+    'enabled': true, 'authorized': true,
+    'account': {'id': '12345', 'username': 'test_bakery'},
+    'remaining': state == 'not_started' ? 3 : 2,
+    'status': state, 'targetUsername': 'test_bakery',
+    'targetAccountId': '12345', 'draftVersion': 1,
+  };
+
+  @override
+  Future<Map<String, dynamic>> status(String draftId) async => result;
+
+  @override
+  Future<Map<String, dynamic>> publish(Map<String, dynamic> data) async {
+    requests.add(Map<String, dynamic>.from(data));
+    state = 'published';
+    return result;
+  }
+}
+
 Finder _field(String label) => find.byWidgetPredicate(
   (widget) => widget is TextField && widget.decoration?.labelText == label,
 );
@@ -66,7 +89,7 @@ Finder _field(String label) => find.byWidgetPredicate(
 String _value(WidgetTester tester, String label) =>
     tester.widget<TextField>(_field(label)).controller!.text;
 
-Future<void> _mount(WidgetTester tester, _TestGateway gateway, {_TestImageGateway? images}) async {
+Future<void> _mount(WidgetTester tester, _TestGateway gateway, {_TestImageGateway? images, _TestPublishGateway? publishing}) async {
   await tester.pumpWidget(
     MaterialApp(
       home: Scaffold(
@@ -78,6 +101,7 @@ Future<void> _mount(WidgetTester tester, _TestGateway gateway, {_TestImageGatewa
             brandContext: 'Homemade cupcakes',
             gateway: gateway,
             imageGateway: images,
+            publishGateway: publishing,
             session: _TestSession(),
           ),
         ),
@@ -218,4 +242,46 @@ void main() {
     expect(images.requests, isEmpty);
     expect(find.byType(Image), findsOneWidget);
   });
+
+  testWidgets('publish needs review and confirmation; only saved IDs are sent', (tester) async {
+    final publisher = _TestPublishGateway();
+    final gateway = _TestGateway(drafts: [{..._draft(), 'imageId': '00000000000000000000000000000008'}]);
+    await _mount(tester, gateway, images: _TestImageGateway(), publishing: publisher);
+    await _tap(tester, find.text('Weekend launch'));
+    expect(find.textContaining('3 pilot publishing requests remaining'), findsOneWidget);
+    await _tap(tester, find.text('Publish to Instagram'));
+    expect(find.text('Publish to @test_bakery?'), findsOneWidget);
+    expect(find.text('AI-generated illustration.'), findsOneWidget);
+    expect(publisher.requests, isEmpty);
+    await tester.tap(find.text('Cancel'));
+    await tester.pumpAndSettle();
+    expect(publisher.requests, isEmpty);
+    await _tap(tester, find.text('Publish to Instagram'));
+    await tester.tap(find.text('Publish now'));
+    await tester.pumpAndSettle();
+    expect(publisher.requests.single, {
+      'action': 'start', 'draftId': _draft()['id'], 'expectedVersion': 1,
+      'confirmed': true, 'accountId': '12345',
+    });
+    expect(find.textContaining('Published to @test_bakery'), findsOneWidget);
+    expect(find.text('Publish to Instagram'), findsNothing);
+  });
+
+  testWidgets('dirty saved draft cannot publish; unknown post only offers status check', (tester) async {
+    final publisher = _TestPublishGateway();
+    final gateway = _TestGateway(drafts: [{..._draft(), 'imageId': '00000000000000000000000000000008'}]);
+    await _mount(tester, gateway, images: _TestImageGateway(), publishing: publisher);
+    await _tap(tester, find.text('Weekend launch'));
+    final caption = _field('Caption');
+    await tester.ensureVisible(caption);
+    await tester.enterText(caption, 'Edited unsaved caption');
+    await tester.pumpAndSettle();
+    expect(tester.widget<FilledButton>(find.byKey(const ValueKey('publish-now'))).onPressed, isNull);
+    publisher.state = 'unknown';
+    await _tap(tester, find.text('Refresh publishing status'));
+    expect(find.text('Publish to Instagram'), findsNothing);
+    await _tap(tester, find.text('Check Instagram status'));
+    expect(publisher.requests.single, {'action': 'check', 'draftId': _draft()['id']});
+  });
+
 }
