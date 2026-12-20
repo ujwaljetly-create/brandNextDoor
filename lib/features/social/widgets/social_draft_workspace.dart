@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:typed_data';
 
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
@@ -7,6 +8,7 @@ import 'package:flutter/services.dart';
 import 'package:uuid/uuid.dart';
 
 import '../services/social_draft_service.dart';
+import '../services/social_image_service.dart';
 
 class SocialDraftWorkspace extends StatefulWidget {
   const SocialDraftWorkspace({
@@ -15,12 +17,14 @@ class SocialDraftWorkspace extends StatefulWidget {
     required this.brandName,
     required this.brandContext,
     this.gateway,
+    this.imageGateway,
     this.session,
   });
   final String uid;
   final String brandName;
   final String brandContext;
   final SocialDraftGateway? gateway;
+  final SocialImageGateway? imageGateway;
   final SocialDraftSession? session;
 
   @override
@@ -47,6 +51,14 @@ class _SocialDraftWorkspaceState extends State<SocialDraftWorkspace> {
   late final SocialDraftSession _session = widget.session ?? _FirebaseDraftSession();
   final _editorAnchor = GlobalKey();
   final _captionAnchor = GlobalKey();
+  final _imageAnchor = GlobalKey();
+  late final SocialImageGateway? _imageService =
+      widget.imageGateway ?? (widget.gateway == null ? SocialImageService() : null);
+  final _visualBrief = TextEditingController();
+  String? _imageId, _imageRequestId, _imageSignature, _imageMessage;
+  Uint8List? _imageBytes;
+  int _imageRemaining = 0;
+  bool _imageEnabled = false, _imageStatusLoaded = false, _imageStatusBusy = false, _imageLoading = false;
   final _brand = TextEditingController();
   final _context = TextEditingController();
   final _idea = TextEditingController();
@@ -72,7 +84,14 @@ class _SocialDraftWorkspaceState extends State<SocialDraftWorkspace> {
     'brandName': _brand.text.trim(), 'brandContext': _context.text.trim(),
     'idea': _idea.text.trim(), 'tone': _tone,
   };
-  Map<String, dynamic> get _fields => {..._input, 'caption': _caption.text.trim(), 'hashtags': _tags};
+  Map<String, dynamic> get _imageInput => {
+    'brandName': _brand.text.trim(), 'brandContext': _context.text.trim(),
+    'idea': _idea.text.trim(), 'visualBrief': _visualBrief.text.trim(),
+  };
+  Map<String, dynamic> get _fields => {
+    ..._input, 'caption': _caption.text.trim(), 'hashtags': _tags,
+    'imageId': _imageId, 'visualBrief': _visualBrief.text.trim(),
+  };
   bool get _dirty => jsonEncode(_fields) != _baseline;
 
   @override
@@ -84,17 +103,19 @@ class _SocialDraftWorkspaceState extends State<SocialDraftWorkspace> {
         setState(() {
           _expired = true;
           _drafts = [];
-          _brand.clear(); _context.clear(); _idea.clear(); _caption.clear(); _hashtags.clear();
+          _brand.clear(); _context.clear(); _idea.clear(); _caption.clear(); _hashtags.clear(); _visualBrief.clear();
+          _imageId = null; _imageBytes = null; _imageRequestId = null;
         });
       }
     });
     _refresh();
+    if (_imageService != null) _loadImageStatus();
   }
 
   @override
   void dispose() {
     _auth.cancel();
-    for (final controller in [_brand, _context, _idea, _caption, _hashtags]) {
+    for (final controller in [_brand, _context, _idea, _caption, _hashtags, _visualBrief]) {
       controller.dispose();
     }
     super.dispose();
@@ -107,6 +128,8 @@ class _SocialDraftWorkspaceState extends State<SocialDraftWorkspace> {
     _context.text = _limit(widget.brandContext, 700);
     _idea.clear(); _caption.clear(); _hashtags.clear();
     _tone = 'friendly';
+    _visualBrief.clear(); _imageId = null; _imageBytes = null; _imageLoading = false;
+    _imageRequestId = null; _imageSignature = null; _imageMessage = null;
     _requestId = null; _requestSignature = null;
     _baseline = jsonEncode(_fields);
     _message = null;
@@ -121,6 +144,12 @@ class _SocialDraftWorkspaceState extends State<SocialDraftWorkspace> {
     _tone = draft['tone'] as String;
     _caption.text = draft['caption'] as String;
     _hashtags.text = (draft['hashtags'] as List).join(' ');
+    final selectedImage = draft['imageId'] as String?;
+    if (selectedImage != _imageId) _imageBytes = null;
+    _imageLoading = false;
+    _imageId = selectedImage;
+    _visualBrief.text = draft['visualBrief'] as String? ?? '';
+    _imageRequestId = null; _imageSignature = null; _imageMessage = null;
     _requestId = null; _requestSignature = null;
     _baseline = jsonEncode(_fields);
     _message = null;
@@ -207,6 +236,7 @@ class _SocialDraftWorkspaceState extends State<SocialDraftWorkspace> {
     });
     _showMessage(_message!);
     _reveal(_editorAnchor);
+    if (_imageId != null && _imageBytes == null) await _loadSavedImage();
   }
 
   Future<void> _save() => _run(() async {
@@ -223,9 +253,16 @@ class _SocialDraftWorkspaceState extends State<SocialDraftWorkspace> {
     setState(() {
       _apply(result);
       final saved = _drafts.firstWhere((draft) => draft['id'] == _id);
+      if (saved['imageId'] != _imageId ||
+          (saved['visualBrief'] ?? '') != _visualBrief.text.trim()) {
+        _version = (saved['version'] as num).toInt();
+        _message = 'Text draft saved, but image details were not saved. Update the draft service and save again.';
+        return;
+      }
       _open(saved);
       _message = 'Draft saved.';
     });
+    if (_imageId != null && _imageBytes == null) await _loadSavedImage();
   }, workingMessage: 'Saving draft…');
 
   Future<void> _delete(Map<String, dynamic> draft) async {
@@ -304,10 +341,218 @@ class _SocialDraftWorkspaceState extends State<SocialDraftWorkspace> {
     }, workingMessage: checking ? 'Checking your AI request…' : 'Generating your caption and hashtags…');
   }
 
+  Future<void> _loadImageStatus() async {
+    final service = _imageService;
+    if (service == null || !_active || _imageStatusBusy) return;
+    setState(() => _imageStatusBusy = true);
+    try {
+      final result = await service.read({'action': 'status'});
+      if (!_active) return;
+      setState(() {
+        _imageEnabled = result['enabled'] == true;
+        _imageRemaining = (result['remaining'] as num).toInt();
+        _imageStatusLoaded = true;
+        _imageMessage = null;
+      });
+    } catch (_) {
+      if (_active) setState(() {
+        _imageEnabled = false;
+        _imageMessage = 'Unable to load the image service. Check your connection and try again.';
+      });
+    } finally {
+      if (_active) setState(() => _imageStatusBusy = false);
+    }
+  }
+
+  Uint8List _decodeImage(Object? value) {
+    if (value is! String || value.isEmpty || value.length > 850000) {
+      throw const FormatException('Invalid image');
+    }
+    final bytes = base64Decode(value);
+    if (bytes.length < 4 || bytes[0] != 255 || bytes[1] != 216) {
+      throw const FormatException('Invalid JPEG');
+    }
+    return bytes;
+  }
+
+  Future<void> _loadSavedImage() async {
+    final service = _imageService;
+    final selected = _imageId;
+    final draft = _id;
+    if (service == null || selected == null || !_active || _imageLoading) return;
+    setState(() => _imageLoading = true);
+    try {
+      final result = await service.read({'action': 'get', 'imageId': selected});
+      if (!_active || _id != draft || _imageId != selected) return;
+      final bytes = _decodeImage(result['imageBase64']);
+      if (result['imageId'] != selected) throw const FormatException('Wrong image');
+      setState(() {
+        _imageBytes = bytes;
+        _imageMessage = null;
+        _imageEnabled = result['enabled'] == true;
+        _imageRemaining = (result['remaining'] as num).toInt();
+        _imageStatusLoaded = true;
+      });
+    } catch (_) {
+      if (_active && _id == draft && _imageId == selected) {
+        setState(() => _imageMessage = 'Saved image could not be loaded. Retry without spending an attempt.');
+      }
+    } finally {
+      if (_active && _id == draft && _imageId == selected) setState(() => _imageLoading = false);
+    }
+  }
+
+  Future<void> _generateImage() async {
+    final service = _imageService;
+    if (service == null || !_active || _busy || !_imageEnabled) return;
+    FocusScope.of(context).unfocus();
+    if (_brand.text.trim().isEmpty || _idea.text.trim().isEmpty) {
+      setState(() => _imageMessage = 'Enter your brand name and post idea before generating an image.');
+      _showMessage(_imageMessage!);
+      return;
+    }
+    final signature = jsonEncode(_imageInput);
+    final checking = _imageRequestId != null && _imageSignature == signature;
+    if (!checking && !await _confirm(
+      _imageId == null ? 'Generate marketing image?' : 'Replace marketing image?',
+      'This uses one private image attempt, even if the provider fails. No AI wallet credits are deducted.',
+      'Generate image',
+    )) return;
+    await _run(() async {
+      if (!checking) {
+        _imageRequestId = _newId();
+        _imageSignature = signature;
+      }
+      setState(() => _imageMessage = null);
+      try {
+        final result = await service.generate({..._imageInput, 'requestId': _imageRequestId});
+        if (!_active) return;
+        final left = result['remaining'];
+        if (left is! num) throw const FormatException('Invalid image result');
+        final status = result['status'];
+        if (status == 'completed') {
+          final imageId = result['imageId'];
+          if (imageId != _imageRequestId) throw const FormatException('Wrong image');
+          final bytes = _decodeImage(result['imageBase64']);
+          setState(() {
+            _imageId = imageId as String;
+            _imageBytes = bytes;
+            _imageRemaining = left.toInt();
+            _imageRequestId = null;
+            _imageLoading = false;
+            _imageMessage = 'Image ready. Review and save your draft.';
+          });
+          _reveal(_imageAnchor);
+        } else {
+          setState(() {
+            _imageRemaining = left.toInt();
+            if (status == 'failed') {
+              _imageRequestId = null;
+              _imageMessage = '${SocialImageService.failureMessage(result['reason'])} This attempt was used.';
+            } else {
+              _imageMessage = 'Image is not ready yet. Tap Check image request to retry without another attempt.';
+            }
+          });
+        }
+      } catch (error) {
+        if (_active) setState(() => _imageMessage = SocialDraftService.userMessage(error) + ' Check the same image request before starting another.');
+      }
+      if (_active && _imageMessage != null) _showMessage(_imageMessage!);
+    }, workingMessage: checking ? 'Checking image request…' : 'Generating marketing image…');
+  }
+
+  Future<void> _removeImage() async {
+    if (!await _confirm('Remove image from this draft?', 'The caption will stay. Removing an image does not restore an AI attempt.', 'Remove')) return;
+    setState(() {
+      _imageId = null; _imageBytes = null; _imageLoading = false;
+      _imageRequestId = null; _imageSignature = null;
+      _imageMessage = 'Image removed from the editor. Save draft to keep this change.';
+    });
+  }
+
+  Future<void> _previewPost() async {
+    if (!_active || _busy) return;
+    FocusScope.of(context).unfocus();
+    if (_imageId != null && _imageBytes == null) {
+      await _loadSavedImage();
+      if (!_active || _imageBytes == null) return;
+    }
+    if (!_active) return;
+    await showDialog<void>(context: context, builder: (context) => StreamBuilder<String?>(
+      stream: _session.uidChanges,
+      initialData: _session.currentUid,
+      builder: (context, snapshot) => AlertDialog(
+        title: const Text('Social post preview'),
+        content: snapshot.data != widget.uid || !_active
+            ? const Text('Sign in again to view your post.')
+            : SizedBox(width: 320, child: SingleChildScrollView(child: Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisSize: MainAxisSize.min, children: [
+                Row(children: [
+                  const CircleAvatar(child: Icon(Icons.storefront_outlined)),
+                  const SizedBox(width: 10),
+                  Expanded(child: Text(_brand.text.trim().isEmpty ? 'Your brand' : _brand.text.trim(), style: const TextStyle(fontWeight: FontWeight.bold))),
+                ]),
+                const SizedBox(height: 12),
+                if (_imageBytes != null)
+                  AspectRatio(aspectRatio: 1, child: ClipRRect(borderRadius: BorderRadius.circular(10), child: Image.memory(_imageBytes!, fit: BoxFit.contain, errorBuilder: (_, __, ___) => const Center(child: Text('Image could not be displayed.')))))
+                else
+                  Container(width: double.infinity, padding: const EdgeInsets.all(20), decoration: BoxDecoration(color: Colors.grey.shade100, borderRadius: BorderRadius.circular(10)), child: const Center(child: Text('No image attached'))),
+                const SizedBox(height: 12),
+                Text(_caption.text.trim().isEmpty ? 'No caption yet' : _caption.text.trim()),
+                if (_tags.isNotEmpty) ...[const SizedBox(height: 8), Text(_tags.join(' '), style: TextStyle(color: Theme.of(context).colorScheme.primary))],
+                const SizedBox(height: 12),
+                const Text('Preview only — not published. Review the AI image and text for accuracy.', style: TextStyle(fontSize: 12)),
+              ]))),
+        actions: [TextButton(onPressed: () => Navigator.pop(context), child: const Text('Close'))],
+      ),
+    ));
+  }
+
+  Widget _imageSection() {
+    final checking = _imageRequestId != null && _imageSignature == jsonEncode(_imageInput);
+    return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+      const Divider(height: 28),
+      Text('Marketing image', style: Theme.of(context).textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w700)),
+      const SizedBox(height: 6),
+      const Text('Create an AI illustration using your brand details and post idea. Describe the colours, mood and product in the visual direction.'),
+      const SizedBox(height: 12),
+      _field(_visualBrief, 'Visual direction (optional)', 600, lines: 3),
+      if (_imageStatusBusy) const LinearProgressIndicator(),
+      if (_imageStatusLoaded) Text(_imageEnabled
+          ? '$_imageRemaining image attempt${_imageRemaining == 1 ? '' : 's'} remaining · No AI credits deducted'
+          : 'Image generation is disabled for this pilot.'),
+      if ((!_imageStatusLoaded || !_imageEnabled) && !_imageStatusBusy)
+        TextButton.icon(onPressed: _busy ? null : _loadImageStatus, icon: const Icon(Icons.refresh), label: const Text('Check image service')),
+      if (_imageStatusLoaded && _imageEnabled) OutlinedButton.icon(
+        onPressed: !_busy && !_imageLoading && (_imageRemaining > 0 || checking) ? _generateImage : null,
+        icon: const Icon(Icons.image_outlined),
+        label: Text(checking ? 'Check image request' : 'Generate marketing image'),
+      ),
+      if (_busy && (_workingMessage?.contains('image') ?? false)) ...[
+        const LinearProgressIndicator(),
+        Text(_workingMessage!),
+      ],
+      if (_imageMessage != null) Padding(padding: const EdgeInsets.symmetric(vertical: 8), child: Text(_imageMessage!, key: const ValueKey('image-status'))),
+      if (_imageLoading) const LinearProgressIndicator(),
+      if (_imageBytes != null)
+        KeyedSubtree(key: _imageAnchor, child: AspectRatio(aspectRatio: 1, child: ClipRRect(
+          borderRadius: BorderRadius.circular(12),
+          child: Image.memory(_imageBytes!, fit: BoxFit.contain, gaplessPlayback: false, errorBuilder: (_, __, ___) => const Center(child: Text('Image could not be displayed.'))),
+        ))),
+      if (_imageId != null && _imageBytes == null && !_imageLoading)
+        OutlinedButton.icon(onPressed: _busy ? null : _loadSavedImage, icon: const Icon(Icons.refresh), label: const Text('Load saved image')),
+      if (_imageId != null)
+        TextButton.icon(onPressed: _busy ? null : _removeImage, icon: const Icon(Icons.close), label: const Text('Remove image')),
+      if (_imageId != null) const Text('AI-generated illustration. Verify that it represents your brand accurately before sharing.'),
+      const SizedBox(height: 10),
+      OutlinedButton.icon(onPressed: _busy || _imageLoading ? null : _previewPost, icon: const Icon(Icons.visibility_outlined), label: const Text('Preview post')),
+      const SizedBox(height: 6),
+    ]);
+  }
+
   Widget _field(TextEditingController controller, String label, int max, {int lines = 1}) => Padding(
     padding: const EdgeInsets.only(bottom: 12),
     child: TextField(controller: controller, enabled: !_busy, maxLength: max, maxLines: lines,
-      onChanged: (_) { if (_requestId != null && _active) setState(() {}); },
+      onChanged: (_) { if ((_requestId != null || _imageRequestId != null) && _active) setState(() {}); },
       decoration: InputDecoration(labelText: label, alignLabelWithHint: lines > 1, border: const OutlineInputBorder())),
   );
 
@@ -372,6 +617,7 @@ class _SocialDraftWorkspaceState extends State<SocialDraftWorkspace> {
         KeyedSubtree(key: _captionAnchor, child: _field(_caption, 'Caption', 1800, lines: 5)),
         _field(_hashtags, 'Hashtags (up to 5, separated by spaces)', 410, lines: 2),
         const Text('Review AI-generated text for accuracy. Nothing is published automatically.'),
+        if (_imageService != null) _imageSection(),
         const SizedBox(height: 10),
         FilledButton.icon(onPressed: _busy ? null : _save, icon: const Icon(Icons.save_outlined), label: const Text('Save draft')),
         OutlinedButton.icon(onPressed: _busy ? null : () async {
@@ -394,12 +640,12 @@ class _SocialDraftWorkspaceState extends State<SocialDraftWorkspace> {
             selected: _id == draft['id'],
             leading: Icon(_id == draft['id'] ? Icons.edit_note : Icons.description_outlined),
             title: Text((draft['idea'] as String).isNotEmpty ? draft['idea'] as String : draft['caption'] as String, maxLines: 2, overflow: TextOverflow.ellipsis),
-            subtitle: Text('${draft['brandName']} · ${(draft['caption'] as String).trim().isEmpty ? 'Idea only — no caption' : 'Caption saved'}'),
+            subtitle: Text('${draft['brandName']} · ${(draft['caption'] as String).trim().isEmpty ? 'Idea only — no caption' : 'Caption saved'}${draft['imageId'] != null ? ' · Image saved' : ''}'),
             onTap: _busy ? null : () => _switchDraft(draft),
             trailing: IconButton(tooltip: 'Delete draft', onPressed: _busy ? null : () => _delete(draft), icon: const Icon(Icons.delete_outline)),
           ),
         const SizedBox(height: 8),
-        const Text('Image creation and direct publishing will be added in a later pilot.'),
+        const Text('Direct publishing is not enabled in this pilot.'),
       ],
     ]);
   }

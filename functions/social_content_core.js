@@ -1,5 +1,6 @@
 'use strict';
 const { createHash } = require('node:crypto');
+const imageCore = require('./social_image_core');
 
 const USER_LIMIT = 10, GLOBAL_LIMIT = 30, MAX_DRAFTS = 20;
 const MODEL = 'gpt-5.4-mini';
@@ -108,6 +109,11 @@ async function manage(db, uid, data, enabled, now = Date.now) {
   const draftId = action === 'list' ? null : id(data.id);
   const expected = action === 'list' ? null : version(data.expectedVersion);
   const fields = action === 'save' ? { ...input(data), ...output(data) } : null;
+  const briefSpecified = action === 'save' && Object.hasOwn(data, 'visualBrief');
+  const visualBrief = briefSpecified ? field(data.visualBrief, 600, 'Visual direction') : undefined;
+  const imageSpecified = action === 'save' && Object.hasOwn(data, 'imageId');
+  const imageId = imageSpecified ? data.imageId : undefined;
+  if (imageSpecified && imageId !== null && !imageCore.validId(imageId)) fail('invalid-argument', 'Invalid selected image.');
   if (fields && !fields.idea && !fields.caption) fail('invalid-argument', 'Add a post idea or caption before saving.');
   return db.runTransaction(async (tx) => {
     const workspace = (await tx.get(r.workspace)).data();
@@ -116,6 +122,10 @@ async function manage(db, uid, data, enabled, now = Date.now) {
     owner(user, uid);
     const global = (await tx.get(r.global)).data();
     const drafts = [...(workspace?.drafts || [])];
+    if (imageSpecified && imageId !== null) {
+      const image = (await tx.get(imageCore.imageRef(db, uid, imageId))).data();
+      if (!image || image.uid !== uid || image.status !== 'completed') fail('invalid-argument', 'Selected image is unavailable.');
+    }
     if (action !== 'list') {
       const index = drafts.findIndex(d => d.id === draftId);
       const prior = drafts[index];
@@ -123,7 +133,9 @@ async function manage(db, uid, data, enabled, now = Date.now) {
       if (action === 'delete') drafts.splice(index, 1);
       else {
         if (!prior && drafts.length >= MAX_DRAFTS) fail('resource-exhausted', 'You can save up to 20 drafts. Delete an old draft first.');
-        const draft = { id: draftId, ...fields, version: expected + 1, updatedAt: now() };
+        const selected = imageSpecified ? imageId : prior?.imageId;
+        const brief = briefSpecified ? visualBrief : prior?.visualBrief;
+        const draft = { id: draftId, ...fields, ...(selected ? { imageId: selected } : {}), ...(brief ? { visualBrief: brief } : {}), version: expected + 1, updatedAt: now() };
         if (prior) drafts[index] = draft; else drafts.push(draft);
       }
       tx.set(r.workspace, { uid, drafts });
