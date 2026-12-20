@@ -1,4 +1,5 @@
 'use strict';
+const { readBonus } = require('./social_test_quota');
 const { createHash } = require('node:crypto');
 const imageCore = require('./social_image_core');
 
@@ -90,7 +91,7 @@ function version(value) {
   return value;
 }
 const count = (doc) => doc?.used === undefined ? 0 : Number.isSafeInteger(doc.used) && doc.used >= 0 ? doc.used : fail('unavailable', 'Caption allowance is temporarily unavailable.');
-const remaining = (user, global) => Math.max(0, Math.min(USER_LIMIT - count(user), GLOBAL_LIMIT - count(global)));
+const remaining = (user, global, bonus) => Math.max(0, Math.min(USER_LIMIT + bonus.user - count(user), GLOBAL_LIMIT + bonus.global - count(global)));
 function refs(db, uid) {
   const key = hash(uid);
   return {
@@ -121,6 +122,7 @@ async function manage(db, uid, data, enabled, now = Date.now) {
     const user = (await tx.get(r.usage)).data();
     owner(user, uid);
     const global = (await tx.get(r.global)).data();
+    const bonus = await readBonus(tx, r.usage, r.global, uid);
     const drafts = [...(workspace?.drafts || [])];
     if (imageSpecified && imageId !== null) {
       const image = (await tx.get(imageCore.imageRef(db, uid, imageId))).data();
@@ -140,7 +142,7 @@ async function manage(db, uid, data, enabled, now = Date.now) {
       }
       tx.set(r.workspace, { uid, drafts });
     }
-    return { drafts: drafts.sort((a, b) => b.updatedAt - a.updatedAt), captionEnabled: enabled, remaining: enabled ? remaining(user, global) : 0 };
+    return { drafts: drafts.sort((a, b) => b.updatedAt - a.updatedAt), captionEnabled: enabled, remaining: enabled ? remaining(user, global, bonus) : 0 };
   });
 }
 async function generate(db, uid, data, enabled, provider, now = Date.now) {
@@ -154,8 +156,9 @@ async function generate(db, uid, data, enabled, provider, now = Date.now) {
     const prior = (await tx.get(job)).data();
     const user = (await tx.get(r.usage)).data();
     const global = (await tx.get(r.global)).data();
+    const bonus = await readBonus(tx, r.usage, r.global, uid);
     owner(user, uid);
-    const left = remaining(user, global);
+    const left = remaining(user, global, bonus);
     if (prior) {
       if (prior.digest !== digest) fail('invalid-argument', 'Start a new request when changing your post idea.');
       if (prior.status === 'completed') return { status: 'completed', ...prior.result, remaining: left };
@@ -199,7 +202,8 @@ async function generate(db, uid, data, enabled, provider, now = Date.now) {
     const current = (await tx.get(job)).data();
     const user = (await tx.get(r.usage)).data();
     const global = (await tx.get(r.global)).data();
-    const left = remaining(user, global);
+    const bonus = await readBonus(tx, r.usage, r.global, uid);
+    const left = remaining(user, global, bonus);
     if (current?.status !== 'pending') return { status: 'failed', reason: safeReason(current?.failureReason), remaining: left };
     const metadata = { finishedAt: now(), ...(usage ? { usage } : {}) };
     if (result?.caption) {

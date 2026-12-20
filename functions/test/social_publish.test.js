@@ -236,3 +236,16 @@ test('stale publishing is uncertain and never automatically resubmitted',async()
   release(); await first;
   assert.equal(calls.filter(c=>c==='publish').length,1);
 });
+test('explicit test top-up enables a new publish after the original cap without resetting jobs',async()=>{
+  const grants=require('../scripts/grant_test_credits_core');
+  seed('a',1); seed('a',2); seed('a',3); seed('a',4);
+  for(let n=1;n<=3;n++) assert.equal((await start('a',n)).status,'published');
+  await assert.rejects(start('a',4),{code:'resource-exhausted'});
+  await grants.grantSocial(db,'a',()=>clock);
+  assert.equal((await status('a',4)).remaining,3);
+  assert.equal((await start('a',4)).status,'published');
+  assert.equal((await status('a',4)).remaining,2);
+  assert.equal((await start('a',1)).status,'published');
+  assert.equal(calls.filter(c=>c==='publish').length,4);
+  assert.equal(data.get(root('a','socialPublishUsage')).used,4);
+});

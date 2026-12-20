@@ -1,4 +1,5 @@
 'use strict';
+const { readBonus } = require('./social_test_quota');
 const { createHash } = require('node:crypto');
 
 const MODEL = 'gpt-image-2.6-flare';
@@ -44,8 +45,8 @@ function count(doc) {
 function checkOwner(doc, uid) {
   if (doc && doc.uid !== uid) fail('permission-denied', 'Image workspace unavailable.');
 }
-function remaining(user, global) {
-  return Math.max(0, Math.min(USER_LIMIT - count(user), GLOBAL_LIMIT - count(global)));
+function remaining(user, global, bonus) {
+  return Math.max(0, Math.min(USER_LIMIT + bonus.user - count(user), GLOBAL_LIMIT + bonus.global - count(global)));
 }
 function validateImage(value) {
   if (typeof value !== 'string' || !value.length || value.length > MAX_BASE64 ||
@@ -98,7 +99,8 @@ async function read(db, uid, data, enabled) {
     const user = (await tx.get(r.user)).data();
     checkOwner(user, uid);
     const global = (await tx.get(r.global)).data();
-    const left = remaining(user, global);
+    const bonus = await readBonus(tx, r.user, r.global, uid);
+    const left = remaining(user, global, bonus);
     if (!id) return { enabled, remaining: left };
     const job = (await tx.get(imageRef(db, uid, id))).data();
     if (!job || job.uid !== uid || job.status !== 'completed') fail('not-found', 'Saved image is unavailable.');
@@ -116,8 +118,9 @@ async function generate(db, uid, data, enabled, provider, now = Date.now) {
     const prior = (await tx.get(ref)).data();
     const user = (await tx.get(r.user)).data();
     const global = (await tx.get(r.global)).data();
+    const bonus = await readBonus(tx, r.user, r.global, uid);
     checkOwner(user, uid);
-    const left = remaining(user, global);
+    const left = remaining(user, global, bonus);
     if (prior) {
       checkOwner(prior, uid);
       if (prior.digest !== digest) fail('invalid-argument', 'Start a new request for changed image details.');
@@ -151,9 +154,10 @@ async function generate(db, uid, data, enabled, provider, now = Date.now) {
     const job = (await tx.get(ref)).data();
     const user = (await tx.get(r.user)).data();
     const global = (await tx.get(r.global)).data();
+    const bonus = await readBonus(tx, r.user, r.global, uid);
     checkOwner(job, uid);
     checkOwner(user, uid);
-    const left = remaining(user, global);
+    const left = remaining(user, global, bonus);
     if (job?.status !== 'pending') return { status: 'failed', reason: safeReason(job?.failureReason), remaining: left };
     const metadata = { finishedAt: now(), ...(usage ? { usage } : {}) };
     if (imageBase64) {

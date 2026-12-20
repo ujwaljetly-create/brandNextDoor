@@ -1,4 +1,5 @@
 'use strict';
+const { readBonus } = require('./social_test_quota');
 const crypto = require('node:crypto');
 const social = require('./social_core');
 const images = require('./social_image_core');
@@ -53,7 +54,7 @@ function count(doc) {
   if (!Number.isSafeInteger(doc.used) || doc.used < 0) fail('unavailable', 'Publishing allowance unavailable.');
   return doc.used;
 }
-const remaining = (user, global) => Math.max(0, Math.min(USER_LIMIT - count(user), GLOBAL_LIMIT - count(global)));
+const remaining = (user, global, bonus) => Math.max(0, Math.min(USER_LIMIT + bonus.user - count(user), GLOBAL_LIMIT + bonus.global - count(global)));
 function checkedDraftId(data) {
   if (!validId(data?.draftId)) fail('invalid-argument', 'Invalid saved draft.');
   return data.draftId;
@@ -94,6 +95,7 @@ async function status(db, uid, data, cfg, now = Date.now) {
     const conn = (await tx.get(r.conn)).data();
     const user = (await tx.get(r.user)).data();
     const global = (await tx.get(r.global)).data();
+    const bonus = await readBonus(tx, r.user, r.global, uid);
     owner(job, uid); owner(user, uid);
     const t = now();
     if (job && (['creating','checking'].includes(job.status) && t - job.phaseAt >= STALE_MS ||
@@ -104,7 +106,7 @@ async function status(db, uid, data, cfg, now = Date.now) {
       finishWrites(tx, db, r, job, 'unknown', t, { reason: 'publish_uncertain' });
       job = { ...job, status: 'unknown', reason: 'publish_uncertain' };
     }
-    return view(job, conn, uid, cfg, remaining(user, global), t);
+    return view(job, conn, uid, cfg, remaining(user, global, bonus), t);
   });
 }
 class MetaError extends Error {
@@ -175,6 +177,7 @@ async function reserve(db, uid, data, cfg, now) {
     const workspace = (await tx.get(r.workspace)).data();
     const user = (await tx.get(r.user)).data();
     const global = (await tx.get(r.global)).data();
+    const bonus = await readBonus(tx, r.user, r.global, uid);
     owner(prior, uid); owner(user, uid);
     if (prior) return null; // persistent one-publish-per-draft reservation
     if (!eligible(conn, uid, cfg) || conn.account.id !== data.accountId)
@@ -189,7 +192,7 @@ async function reserve(db, uid, data, cfg, now) {
     const fingerprint = social.hash(JSON.stringify([uid, conn.account.id, social.hash(image.imageBase64), caption]));
     const duplicate = (await tx.get(lockRef(db, fingerprint))).data();
     if (duplicate) fail('already-exists', 'This image and caption already have a publication request. Check Instagram before posting again.');
-    if (!remaining(user, global)) fail('resource-exhausted', 'Private publishing allowance reached.');
+    if (!remaining(user, global, bonus)) fail('resource-exhausted', 'Private publishing allowance reached.');
     const t = now();
     const job = { uid, draftId: id, draftVersion: draft.version, imageId: draft.imageId,
       accountId: conn.account.id, username: conn.account.username, connectionAttemptId: conn.attemptId,
