@@ -6,7 +6,7 @@ const social = require('../social_core');
 const images = require('../social_image_core');
 const core = require('../social_publish_core');
 const data = new Map();
-let queue = Promise.resolve(), calls, cfg, clock, outcome, postError, hold, deliveryUrl;
+let queue = Promise.resolve(), calls, cfg, clock, outcome, postError, hold, deliveryUrl, submittedCaption;
 const ref = path => ({ path, collection: name => ({ doc: id => ref(path + '/' + name + '/' + id) }) });
 const db = {
   collection: name => ({ doc: id => ref(name + '/' + id) }),
@@ -67,7 +67,8 @@ function api() {
       deliveryUrl = body.get('image_url');
       assert.equal(new URL(deliveryUrl).origin,'https://us-central1-brandnextdoor.cloudfunctions.net');
       assert.equal(new URL(deliveryUrl).pathname,'/socialPublishImage');
-      assert.match(body.get('caption'), /\n\n#cupcakes\n\nAI-generated illustration\.$/);
+      submittedCaption = body.get('caption');
+      assert.match(submittedCaption, /\n\nAI-generated illustration\./);
       assert.deepEqual(await core.deliver(db,ticket(),cfg,now),jpeg);
       assert(!JSON.stringify([...data.values()]).includes(ticket()));
       return response({id:'87654321'});
@@ -88,7 +89,7 @@ function api() {
 class HttpsError extends Error { constructor(code,message){ super(message); this.code = code; } }
 const originalLoad=Module._load;
 const options=[];
-const env=['SOCIAL_PILOT_UIDS','SOCIAL_PUBLISH_PILOT_ENABLED','SOCIAL_META_APP_SECRET','SOCIAL_TOKEN_KEY','SOCIAL_ALLOW_TEMPLATE_SCOPES','SOCIAL_META_APP_ID','SOCIAL_META_CONFIG_ID'];
+const env=['SOCIAL_PILOT_UIDS','SOCIAL_PUBLISH_PILOT_ENABLED','SOCIAL_META_APP_SECRET','SOCIAL_TOKEN_KEY','SOCIAL_ALLOW_TEMPLATE_SCOPES','SOCIAL_META_APP_ID','SOCIAL_META_CONFIG_ID','SOCIAL_POST_LANDING_URL'];
 const previous=Object.fromEntries(env.map(name=>[name,process.env[name]]));
 Module._load=function(name,...args) {
   if(name==='firebase-functions/v2/https') return {onCall:(o,f)=>{options.push(o);return f;},onRequest:(o,f)=>{options.push(o);return f;},HttpsError};
@@ -99,7 +100,8 @@ Module._load=function(name,...args) {
 const handlers=require('../social_publish');
 Module._load=originalLoad;
 beforeEach(()=>{
-  data.clear(); calls=[]; clock=1000000; outcome='FINISHED'; postError=false; hold=null; deliveryUrl=null;
+  data.clear(); calls=[]; clock=1000000; outcome='FINISHED'; postError=false; hold=null; deliveryUrl=null; submittedCaption=null;
+  delete process.env.SOCIAL_POST_LANDING_URL;
   cfg={enabled:true,template:true,allowed:uid=>['a','b','c','d'].includes(uid),appSecret:'fake-app-secret',tokenKey:key};
   Object.assign(process.env,{SOCIAL_PILOT_UIDS:'a,b,c,d',SOCIAL_PUBLISH_PILOT_ENABLED:'true',SOCIAL_META_APP_SECRET:cfg.appSecret,SOCIAL_TOKEN_KEY:key,SOCIAL_ALLOW_TEMPLATE_SCOPES:'true',SOCIAL_META_APP_ID:'1769266224290074',SOCIAL_META_CONFIG_ID:'1193410410337969'});
 });
@@ -248,4 +250,66 @@ test('explicit test top-up enables a new publish after the original cap without 
   assert.equal((await start('a',1)).status,'published');
   assert.equal(calls.filter(c=>c==='publish').length,4);
   assert.equal(data.get(root('a','socialPublishUsage')).used,4);
+});
+
+test('configured landing CTA is previewed, strictly approved and sent once with exact caption',async()=>{
+  seed('a',1); cfg.landingUrl='https://brandnextdoor-app.web.app/';
+  const footer='Find this brand on the Brand Next Door app.\nApp availability & download: https://brandnextdoor-app.web.app/';
+  assert.equal((await status('a',1)).postFooter,footer);
+  await assert.rejects(start('a',1),{code:'aborted'});
+  await assert.rejects(start('a',1,{expectedFooter:'https://wrong.example/'}),{code:'aborted'});
+  assert.equal(calls.length,0);
+  assert.equal((await status('a',1)).remaining,3);
+  const result=await start('a',1,{expectedFooter:footer});
+  assert.equal(result.status,'published');
+  assert.equal(result.postFooter,footer);
+  assert.equal(submittedCaption,'Try our cupcakes 1\n\n#cupcakes\n\nAI-generated illustration.\n\n'+footer);
+  assert.equal(data.get(job('a',1)).postFooter,footer);
+  assert.equal((await start('a',1,{expectedFooter:footer})).status,'published');
+  assert.equal(calls.filter(c=>c==='publish').length,1);
+});
+test('legacy publication locks survive enabling the new footer; no existing post is edited',async()=>{
+  seed('a',1,'Same caption'); seed('a',2,'Same caption');
+  await start('a',1);
+  assert.equal(submittedCaption,'Same caption\n\n#cupcakes\n\nAI-generated illustration.');
+  cfg.landingUrl='https://brandnextdoor-app.web.app/';
+  const footer=(await status('a',2)).postFooter;
+  assert.equal((await status('a',1)).postFooter,'');
+  await assert.rejects(start('a',2,{expectedFooter:footer}),{code:'already-exists'});
+  assert.equal((await start('a',1,{expectedFooter:footer})).status,'published');
+  assert.equal(calls.filter(c=>c==='publish').length,1);
+});
+test('ongoing job continues only with its originally confirmed CTA even if deployment link changes',async()=>{
+  seed('a',1); cfg.landingUrl='https://brandnextdoor-app.web.app/'; outcome='IN_PROGRESS';
+  const footer=(await status('a',1)).postFooter;
+  assert.equal((await start('a',1,{expectedFooter:footer})).status,'processing');
+  cfg.landingUrl='https://brandnextdoor.example/app'; clock+=core.CHECK_MS;
+  assert.equal((await status('a',1)).postFooter,footer);
+  await assert.rejects(start('a',1,{action:'continue',expectedFooter:'new footer'}),{code:'aborted'});
+  outcome='FINISHED';
+  assert.equal((await start('a',1,{action:'continue',expectedFooter:footer})).status,'published');
+  assert.equal(calls.filter(c=>c==='create').length,1);
+  assert.equal(calls.filter(c=>c==='publish').length,1);
+});
+test('missing link config remains compatible with previous client; invalid URL or overlong final caption fails before reservation',async()=>{
+  seed('a',1); cfg.landingUrl='http://brandnextdoor.example/app';
+  await assert.rejects(start('a',1),{code:'failed-precondition'});
+  cfg.landingUrl='https://username:password@brandnextdoor.example/app';
+  await assert.rejects(start('a',1),{code:'failed-precondition'});
+  cfg.landingUrl='https://brandnextdoor.example/'+ 'x'.repeat(85);
+  const draft=data.get(workspace('a')).drafts[0];
+  draft.caption='x'.repeat(1800);
+  draft.hashtags=['#'+'a'.repeat(79),'#'+'b'.repeat(79),'#'+'c'.repeat(31)];
+  const footer=(await status('a',1)).postFooter;
+  await assert.rejects(start('a',1,{expectedFooter:footer}),{code:'invalid-argument'});
+  assert.equal(calls.length,0);
+  cfg.landingUrl='';
+  assert.equal((await start('a',1)).status,'published');
+});
+test('callable exposes server-configured CTA via the same status path without credentials or public data',async()=>{
+  seed('a',1);
+  process.env.SOCIAL_POST_LANDING_URL='https://brandnextdoor-app.web.app/';
+  const response=await handlers.getSocialPublishStatus({auth:{uid:'a'},data:params(1)});
+  assert.equal(response.postFooter,'Find this brand on the Brand Next Door app.\nApp availability & download: https://brandnextdoor-app.web.app/');
+  assert(!JSON.stringify(response).includes('fake-meta-token'));
 });

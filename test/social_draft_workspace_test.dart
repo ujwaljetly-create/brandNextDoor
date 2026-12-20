@@ -63,12 +63,13 @@ class _TestImageGateway implements SocialImageGateway {
 class _TestPublishGateway implements SocialPublishGateway {
   final requests = <Map<String, dynamic>>[];
   String state = 'not_started';
+  String footer = '';
   Map<String, dynamic> get result => {
     'enabled': true, 'authorized': true,
     'account': {'id': '12345', 'username': 'test_bakery'},
     'remaining': state == 'not_started' ? 3 : 2,
     'status': state, 'targetUsername': 'test_bakery',
-    'targetAccountId': '12345', 'draftVersion': 1,
+    'targetAccountId': '12345', 'draftVersion': 1, 'postFooter': footer,
   };
 
   @override
@@ -243,14 +244,19 @@ void main() {
     expect(find.byType(Image), findsOneWidget);
   });
 
-  testWidgets('publish needs review and confirmation; only saved IDs are sent', (tester) async {
-    final publisher = _TestPublishGateway();
+  testWidgets('publish needs review and confirms the app CTA with the saved IDs', (tester) async {
+    final publisher = _TestPublishGateway()..footer = 'Find this brand on the Brand Next Door app.\nApp availability & download: https://brandnextdoor-app.web.app/';
     final gateway = _TestGateway(drafts: [{..._draft(), 'imageId': '00000000000000000000000000000008'}]);
     await _mount(tester, gateway, images: _TestImageGateway(), publishing: publisher);
     await _tap(tester, find.text('Weekend launch'));
     expect(find.textContaining('3 pilot publishing requests remaining'), findsOneWidget);
+    await _tap(tester, find.text('Preview post'));
+    expect(find.text(publisher.footer), findsOneWidget);
+    await tester.tap(find.text('Close'));
+    await tester.pumpAndSettle();
     await _tap(tester, find.text('Publish to Instagram'));
     expect(find.text('Publish to @test_bakery?'), findsOneWidget);
+    expect(find.text(publisher.footer), findsOneWidget);
     expect(find.text('AI-generated illustration.'), findsOneWidget);
     expect(publisher.requests, isEmpty);
     await tester.tap(find.text('Cancel'));
@@ -261,7 +267,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(publisher.requests.single, {
       'action': 'start', 'draftId': _draft()['id'], 'expectedVersion': 1,
-      'confirmed': true, 'accountId': '12345',
+      'confirmed': true, 'accountId': '12345', 'expectedFooter': publisher.footer,
     });
     expect(find.textContaining('Published to @test_bakery'), findsOneWidget);
     expect(find.text('Publish to Instagram'), findsNothing);

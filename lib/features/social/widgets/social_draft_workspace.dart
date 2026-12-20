@@ -493,6 +493,7 @@ class _SocialDraftWorkspaceState extends State<SocialDraftWorkspace> {
       if (!_active || _imageBytes == null) return;
     }
     if (!_active) return;
+    final footer = _publishStatus?['postFooter'];
     await showDialog<void>(context: context, builder: (context) => StreamBuilder<String?>(
       stream: _session.uidChanges,
       initialData: _session.currentUid,
@@ -516,6 +517,11 @@ class _SocialDraftWorkspaceState extends State<SocialDraftWorkspace> {
                 if (_tags.isNotEmpty) ...[const SizedBox(height: 8), Text(_tags.join(' '), style: TextStyle(color: Theme.of(context).colorScheme.primary))],
                 const SizedBox(height: 12),
                 if (_imageBytes != null) const Text('AI-generated illustration.'),
+                if (_imageBytes != null && footer is String && footer.isNotEmpty) ...[
+                  const SizedBox(height: 12), Text(footer),
+                ] else if (_imageBytes != null && _version == 0)
+                  const Text('Save your draft to see any app link included in the final publishing review.', style: TextStyle(fontSize: 12)),
+                const SizedBox(height: 8),
                 const Text('Preview only — this view does not publish. Review the AI image and text for accuracy.', style: TextStyle(fontSize: 12)),
               ]))),
         actions: [TextButton(onPressed: () => Navigator.pop(context), child: const Text('Close'))],
@@ -604,6 +610,7 @@ class _SocialDraftWorkspaceState extends State<SocialDraftWorkspace> {
         status['enabled'] != true) return;
     final id = _id, version = _version;
     final account = status['account'];
+    final footer = status['postFooter'] is String ? status['postFooter'] as String : '';
     if (action != 'check') {
       if (!_readyToPublish || account is! Map || account['id'] is! String || account['username'] is! String) return;
       final accountId = account['id'] as String;
@@ -628,6 +635,7 @@ class _SocialDraftWorkspaceState extends State<SocialDraftWorkspace> {
                 if (_tags.isNotEmpty) Text(_tags.join(' ')),
                 const SizedBox(height: 8),
                 const Text('AI-generated illustration.'),
+                if (footer.isNotEmpty) ...[const SizedBox(height: 12), Text(footer)],
                 const SizedBox(height: 12),
                 const Text('This creates a real Instagram feed post, visible according to your Instagram account settings. Your selected image will be briefly accessible to Meta. Review accuracy and confirm you have rights to share it.'),
               ]))),
@@ -643,7 +651,7 @@ class _SocialDraftWorkspaceState extends State<SocialDraftWorkspace> {
     }
     final data = <String, dynamic>{'action': action, 'draftId': id};
     if (action != 'check' && account is Map) {
-      data.addAll({'confirmed': true, 'expectedVersion': version, 'accountId': account['id']});
+      data.addAll({'confirmed': true, 'expectedVersion': version, 'accountId': account['id'], 'expectedFooter': footer});
     }
     await _run(() async {
       ++_publishLoadSeq;

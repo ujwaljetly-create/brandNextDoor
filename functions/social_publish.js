@@ -4,12 +4,13 @@ const { defineString } = require('firebase-functions/params');
 const { getFirestore } = require('firebase-admin/firestore');
 const core = require('./social_publish_core');
 const enabled = defineString('SOCIAL_PUBLISH_PILOT_ENABLED', { default: 'false' });
+const landingUrl = defineString('SOCIAL_POST_LANDING_URL', { default: '' });
 const options = { region: 'us-central1', maxInstances: 2, timeoutSeconds: 90, memory: '256MiB' };
 function allowed(uid) {
   return !!uid && (process.env.SOCIAL_PILOT_UIDS || '').split(',').map(s => s.trim()).includes(uid);
 }
 function config() {
-  return { enabled: enabled.value() === 'true', allowed,
+  return { enabled: enabled.value() === 'true', allowed, landingUrl: landingUrl.value(),
     template: process.env.SOCIAL_ALLOW_TEMPLATE_SCOPES === 'true' &&
       (process.env.SOCIAL_META_APP_ID || '1769266224290074') === '1769266224290074' &&
       (process.env.SOCIAL_META_CONFIG_ID || '1193410410337969') === '1193410410337969' };

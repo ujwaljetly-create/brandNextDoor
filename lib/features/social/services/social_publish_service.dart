@@ -29,10 +29,12 @@ class SocialPublishService implements SocialPublishGateway {
           return 'This image and caption already have a publishing request. Check Instagram before creating another.';
         case 'failed-precondition':
           return 'Publishing is unavailable. Confirm your Instagram permissions and saved image and caption.';
+        case 'invalid-argument':
+          return 'Check the saved caption and hashtags. Shorten the caption if the app link does not fit.';
         case 'resource-exhausted':
           return 'The private publishing allowance has been reached.';
         case 'aborted':
-          return 'Your saved draft or connected account changed. Refresh and review it first.';
+          return 'Your saved draft, connected account or app link changed. Refresh and review the complete post first.';
         case 'unavailable':
         case 'deadline-exceeded':
         case 'cancelled':

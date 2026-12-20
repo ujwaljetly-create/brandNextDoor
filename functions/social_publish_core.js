@@ -49,6 +49,25 @@ function draftCaption(draft) {
   if (caption.length > 2000) fail('failed-precondition', 'Shorten your caption and hashtags.');
   return caption + '\n\nAI-generated illustration.';
 }
+// The landing link is public deployment configuration, never client input.
+function configuredFooter(cfg) {
+  if (cfg.landingUrl === undefined || cfg.landingUrl === '') return '';
+  const value = cfg.landingUrl;
+  if (typeof value !== 'string' || value.length > 120 || !/^[\x21-\x7e]+$/.test(value))
+    fail('failed-precondition', 'The app download link is not configured correctly.');
+  let parsed;
+  try { parsed = new URL(value); } catch (_) { fail('failed-precondition', 'The app download link is not configured correctly.'); }
+  if (parsed.protocol !== 'https:' || parsed.username || parsed.password || parsed.port ||
+      parsed.search || parsed.hash || !parsed.hostname.includes('.') || !value.startsWith('https://'))
+    fail('failed-precondition', 'The app download link is not configured correctly.');
+  return 'Find this brand on the Brand Next Door app.\nApp availability & download: ' + value;
+}
+function approvedFooter(data, footer) {
+  // Legacy clients are supported only for unbranded or pre-existing jobs.
+  // Never add a new footer that was not shown to the confirming seller.
+  if ((data.expectedFooter ?? '') !== footer)
+    fail('aborted', 'The app link changed or this app version is outdated. Refresh and review the complete post before publishing.');
+}
 function count(doc) {
   if (!doc) return 0;
   if (!Number.isSafeInteger(doc.used) || doc.used < 0) fail('unavailable', 'Publishing allowance unavailable.');
@@ -73,6 +92,7 @@ function view(job, conn, uid, cfg, left, now) {
     enabled: cfg.enabled === true, authorized: eligible(conn, uid, cfg),
     account: eligible(conn, uid, cfg) ? { id: conn.account.id, username: conn.account.username } : null,
     remaining: left, status: job?.status || 'not_started',
+    postFooter: job ? (job.postFooter || '') : configuredFooter(cfg),
     ...(job ? {
       draftVersion: job.draftVersion, targetUsername: job.username, targetAccountId: job.accountId,
       ...(job.mediaId ? { mediaId: job.mediaId } : {}),
@@ -185,10 +205,16 @@ async function reserve(db, uid, data, cfg, now) {
     const draft = getDraft(workspace, uid, id);
     if (!draft || draft.version !== data.expectedVersion) fail('aborted', 'Save and reopen the latest draft before publishing.');
     const caption = draftCaption(draft);
+    const postFooter = configuredFooter(cfg);
+    approvedFooter(data, postFooter);
+    const finalCaption = postFooter ? caption + '\n\n' + postFooter : caption;
+    if (finalCaption.length > 2200) fail('invalid-argument', 'Shorten the caption so the app link and hashtags fit in the Instagram caption.');
     if (!validId(draft.imageId)) fail('failed-precondition', 'Save an image with the draft before publishing.');
     const image = (await tx.get(images.imageRef(db, uid, draft.imageId))).data();
     if (image?.uid !== uid || image.status !== 'completed' || !jpeg(image.imageBase64))
       fail('failed-precondition', 'The saved image is unavailable.');
+    // Keep duplicate protection and draft validation based on the original
+    // canonical caption, not the configurable link or footer version.
     const fingerprint = social.hash(JSON.stringify([uid, conn.account.id, social.hash(image.imageBase64), caption]));
     const duplicate = (await tx.get(lockRef(db, fingerprint))).data();
     if (duplicate) fail('already-exists', 'This image and caption already have a publication request. Check Instagram before posting again.');
@@ -196,13 +222,13 @@ async function reserve(db, uid, data, cfg, now) {
     const t = now();
     const job = { uid, draftId: id, draftVersion: draft.version, imageId: draft.imageId,
       accountId: conn.account.id, username: conn.account.username, connectionAttemptId: conn.attemptId,
-      fingerprint, captionHash: social.hash(caption), ticketHash, status: 'creating', startedAt: t, phaseAt: t, expiresAtMs: t + TICKET_MS };
+      fingerprint, captionHash: social.hash(caption), postFooter, ticketHash, status: 'creating', startedAt: t, phaseAt: t, expiresAtMs: t + TICKET_MS };
     tx.set(r.user, { uid, used: count(user) + 1 });
     tx.set(r.global, { used: count(global) + 1 });
     tx.create(r.job, job);
     tx.create(lockRef(db, fingerprint), { uid, draftId: id });
     tx.create(ticketRef(db, ticketHash), { uid, draftId: id, imageId: draft.imageId, expiresAtMs: job.expiresAtMs });
-    return { conn, caption, nonce };
+    return { conn, caption: finalCaption, nonce };
   });
 }
 async function transition(db, uid, id, required, status, now, extra = {}) {
@@ -226,6 +252,7 @@ async function advance(db, uid, data, cfg, api, now) {
     if (!job || job.status !== 'processing') return null;
     if (job.accountId !== data.accountId || job.draftVersion !== data.expectedVersion)
       fail('aborted', 'Review the original saved post and account.');
+    approvedFooter(data, job.postFooter || '');
     const t = now();
     if (!sameDraft(draft, job) || !currentConnection(conn, job, uid, cfg) || t >= job.expiresAtMs) {
       finishWrites(tx, db, r, job, 'failed', t, { reason: 'draft_or_account_changed' });
