@@ -2,8 +2,9 @@ import 'package:flutter/material.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import '../services/social_connection_service.dart';
 import '../widgets/social_draft_workspace.dart';
+import '../widgets/facebook_page_connection_card.dart';
 
-/// Private Instagram connection and publishing pilot.
+/// Private Instagram publishing and Facebook Page connection pilots.
 class SocialStudioScreen extends StatefulWidget {
   const SocialStudioScreen({super.key, this.brandName = '', this.brandContext = ''});
   final String brandName;
@@ -146,16 +147,11 @@ class _SocialStudioScreenState extends State<SocialStudioScreen>
             const Text('Grow your brand on social media',
                 style: TextStyle(color: navy, fontSize: 23, fontWeight: FontWeight.w800)),
             const SizedBox(height: 8),
-            const Text('Connect your Instagram professional account, create promotions, and review posts before publishing.',
+            const Text('Connect your social accounts, create promotions, and review posts before publishing.',
                 style: TextStyle(color: Color(0xFF65727A))),
             const SizedBox(height: 22),
             _section('Your social accounts', [
-              const ListTile(
-                contentPadding: EdgeInsets.zero,
-                leading: Icon(Icons.facebook, color: navy),
-                title: Text('Facebook Page'),
-                subtitle: Text('Coming soon'),
-              ),
+              const FacebookPageConnectionCard(),
               ..._instagramConnection(),
             ]),
             const SizedBox(height: 20),
