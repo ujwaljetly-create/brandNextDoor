@@ -1,0 +1,8 @@
+{
+  "firestore": [
+    {
+      "database": "social-studio",
+      "rules": "firestore.social.rules"
+    }
+  ]
+}
